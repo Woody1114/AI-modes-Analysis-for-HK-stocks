@@ -4,6 +4,7 @@ import axios from 'axios';
 const API_BASE_URL = 'http://localhost:8000';
 
 const ComparisonReport: React.FC = () => {
+  const [selectedModelType, setSelectedModelType] = useState<string>('lstm');
   const [comparisonImage, setComparisonImage] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
@@ -14,7 +15,7 @@ const ComparisonReport: React.FC = () => {
     setComparisonImage('');
     
     try {
-      const response = await axios.get(`${API_BASE_URL}/api/comparison_report`, {
+      const response = await axios.get(`${API_BASE_URL}/api/comparison_report/${selectedModelType}`, {
         responseType: 'blob'
       });
       
@@ -22,7 +23,7 @@ const ComparisonReport: React.FC = () => {
       setComparisonImage(imageUrl);
     } catch (error: any) {
       if (error.response?.status === 404) {
-        setError('No trained models found. Please train at least one model first.');
+        setError(`No trained ${selectedModelType.toUpperCase()} models found. Please train at least one model first.`);
       } else {
         setError(`Failed to generate report: ${error.response?.data?.detail || error.message}`);
       }
@@ -37,19 +38,25 @@ const ComparisonReport: React.FC = () => {
       
       <div className="card">
         <h3>Generate Performance Comparison Report</h3>
-        <p>This report compares all trained models based on:</p>
-        <ul style={{ marginTop: '1rem', marginBottom: '1rem', marginLeft: '1.5rem' }}>
-          <li><strong>By Stock:</strong> Mean Absolute Error (MAE), R² Score, Future Prediction, Comprehensive Score</li>
-          <li><strong>By Sector:</strong> Average MAE and R² Score for Technology, Financial, and Consumer sectors</li>
-          <li><strong>Color Coding:</strong> Technology (Red), Financial (Teal), Consumer (Blue)</li>
-        </ul>
+        
+        <div className="form-group">
+          <label>Model Type:</label>
+          <select 
+            value={selectedModelType} 
+            onChange={(e) => setSelectedModelType(e.target.value)}
+          >
+            <option value="lstm">LSTM (Long Short-Term Memory)</option>
+            <option value="gru">GRU (Gated Recurrent Unit)</option>
+            <option value="xgboost">XGBoost</option>
+          </select>
+        </div>
         
         <button 
           className="btn btn-primary" 
           onClick={handleGenerateReport}
           disabled={loading}
         >
-          {loading ? 'Generating Report...' : '📊 Generate Comparison Report'}
+          {loading ? 'Generating Report...' : `📊 Generate ${selectedModelType.toUpperCase()} Comparison Report`}
         </button>
         
         {error && (
@@ -61,15 +68,15 @@ const ComparisonReport: React.FC = () => {
       
       {comparisonImage && (
         <div className="card">
-          <h3>Model Performance Comparison (6-in-1 Report)</h3>
+          <h3>{selectedModelType.toUpperCase()} Model Performance Comparison</h3>
           <img src={comparisonImage} alt="Comparison Report" className="comparison-image" />
           <div className="button-group" style={{ marginTop: '1rem' }}>
             <a 
               href={comparisonImage} 
-              download="comparison_report.png"
+              download={`comparison_${selectedModelType}.png`}
               className="btn btn-primary"
             >
-              Download Comparison Report
+              Download Report
             </a>
           </div>
         </div>

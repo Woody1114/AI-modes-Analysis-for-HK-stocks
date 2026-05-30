@@ -6,9 +6,10 @@ const API_BASE_URL = 'http://localhost:8000';
 const StockAnalysis: React.FC = () => {
   const [availableStocks, setAvailableStocks] = useState<any[]>([]);
   const [selectedStock, setSelectedStock] = useState<string>('0700.HK');
-  const [lstmImage, setLstmImage] = useState<string>('');
+  const [selectedModelType, setSelectedModelType] = useState<string>('lstm');
+  const [modelImage, setModelImage] = useState<string>('');
   const [basicImage, setBasicImage] = useState<string>('');
-  const [loadingLSTM, setLoadingLSTM] = useState<boolean>(false);
+  const [loadingModel, setLoadingModel] = useState<boolean>(false);
   const [loadingBasic, setLoadingBasic] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
   const [modelStatus, setModelStatus] = useState<any>(null);
@@ -38,34 +39,38 @@ const StockAnalysis: React.FC = () => {
   const checkModelStatus = async () => {
     try {
       const response = await axios.get(`${API_BASE_URL}/api/model_status/${selectedStock}`);
-      setModelStatus(response.data);
+      setModelStatus(response.data.status);
     } catch (error) {
       console.error('Failed to check model status:', error);
     }
   };
   
-  const handleLSTMAnalysis = async () => {
-    setLoadingLSTM(true);
+  const handleModelAnalysis = async () => {
+    setLoadingModel(true);
     setError('');
-    setLstmImage('');
+    setModelImage('');
     
     try {
-      const response = await axios.get(`${API_BASE_URL}/api/analyze/${selectedStock}`, {
+      const response = await axios.post(`${API_BASE_URL}/api/analyze`, {
+        stock_code: selectedStock,
+        model_type: selectedModelType
+      }, {
         responseType: 'blob'
       });
       
       const imageUrl = URL.createObjectURL(response.data);
-      setLstmImage(imageUrl);
+      setModelImage(imageUrl);
     } catch (error: any) {
       if (error.response?.status === 404) {
-        setError('Model not found. Please train the model first.');
+        setError(`${selectedModelType.toUpperCase()} model not found. Please train the model first.`);
       } else {
-        setError(`LSTM Analysis failed: ${error.response?.data?.detail || error.message}`);
+        setError(`Analysis failed: ${error.response?.data?.detail || error.message}`);
       }
     } finally {
-      setLoadingLSTM(false);
+      setLoadingModel(false);
     }
   };
+  
   
   const handleBasicVisualization = async () => {
     setLoadingBasic(true);
@@ -86,12 +91,12 @@ const StockAnalysis: React.FC = () => {
     }
   };
   
-  return (
+return (
     <div>
       <h2>Stock Analysis</h2>
       
       <div className="card">
-        <h3>Select Stock for Analysis</h3>
+        <h3>Select Stock and Model for Analysis</h3>
         
         <div className="form-group">
           <label>Stock Code:</label>
@@ -107,21 +112,33 @@ const StockAnalysis: React.FC = () => {
           </select>
         </div>
         
+        <div className="form-group">
+          <label>Model Type:</label>
+          <select 
+            value={selectedModelType} 
+            onChange={(e) => setSelectedModelType(e.target.value)}
+          >
+            <option value="lstm">LSTM (Long Short-Term Memory)</option>
+            <option value="gru">GRU (Gated Recurrent Unit)</option>
+            <option value="xgboost">XGBoost</option>
+          </select>
+        </div>
+        
         {modelStatus && (
-          <div className={`status-message ${modelStatus.status === 'trained' ? 'status-success' : 'status-info'}`}>
-            {modelStatus.status === 'trained' ? 
-              `✅ Model is trained. ${modelStatus.metrics.r2 ? `R²: ${modelStatus.metrics.r2.toFixed(4)}` : ''}` : 
-              '⚠️ Model not trained yet. Please train the model in Data Management page.'}
+          <div className={`status-message ${modelStatus[selectedModelType] === 'trained' ? 'status-success' : 'status-info'}`}>
+            {modelStatus[selectedModelType] === 'trained' ? 
+              `✅ ${selectedModelType.toUpperCase()} model is trained` : 
+              `⚠️ ${selectedModelType.toUpperCase()} model not trained yet. Please train the model in Data Management page.`}
           </div>
         )}
         
         <div className="button-group">
           <button 
             className="btn btn-info" 
-            onClick={handleLSTMAnalysis}
-            disabled={loadingLSTM || modelStatus?.status !== 'trained'}
+            onClick={handleModelAnalysis}
+            disabled={loadingModel || modelStatus?.[selectedModelType] !== 'trained'}
           >
-            {loadingLSTM ? 'Generating...' : '📊 Generate LSTM Analysis'}
+            {loadingModel ? 'Generating...' : `📊 Generate ${selectedModelType.toUpperCase()} Analysis`}
           </button>
           
           <button 
@@ -140,17 +157,17 @@ const StockAnalysis: React.FC = () => {
         )}
       </div>
       
-      {lstmImage && (
+      {modelImage && (
         <div className="card">
-          <h3>LSTM Comprehensive Analysis Report - {selectedStock}</h3>
-          <img src={lstmImage} alt="LSTM Analysis" className="analysis-image" />
+          <h3>{selectedModelType.toUpperCase()} Comprehensive Analysis Report - {selectedStock}</h3>
+          <img src={modelImage} alt="Model Analysis" className="analysis-image" />
           <div className="button-group" style={{ marginTop: '1rem' }}>
             <a 
-              href={lstmImage} 
-              download={`${selectedStock}_LSTM.png`}
+              href={modelImage} 
+              download={`${selectedStock}_${selectedModelType}_analysis.png`}
               className="btn btn-primary"
             >
-              Download LSTM Report
+              Download Report
             </a>
           </div>
         </div>

@@ -19,6 +19,10 @@ from tensorflow.keras.layers import LSTM, Dense, Dropout
 from tensorflow.keras.callbacks import EarlyStopping
 from tensorflow.keras.optimizers import Adam
 import h5py
+import xgboost as xgb
+from sklearn.model_selection import train_test_split
+from sklearn.metrics import mean_squared_error, mean_absolute_error, r2_score
+import pickle
 import warnings
 warnings.filterwarnings('ignore')
 import matplotlib
@@ -27,6 +31,12 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 
 app = FastAPI(title="Stock Prediction API")
+
+MODEL_TYPES = {
+    'LSTM': 'lstm',
+    'GRU': 'gru', 
+    'XGBOOST': 'xgboost'
+}
 
 app.add_middleware(
     CORSMiddleware,
@@ -80,6 +90,7 @@ class DownloadRequest(BaseModel):
 
 class TrainRequest(BaseModel):
     stock_code: str
+    model_type: str = "lstm"  # lstm, gru, xgboost
     lookback: Optional[int] = 20
     epochs: Optional[int] = 50
 
@@ -93,6 +104,10 @@ class StockInfo(BaseModel):
     date_from: Optional[str] = None
     date_to: Optional[str] = None
     records: Optional[int] = None
+
+class AnalyzeRequest(BaseModel):
+    stock_code: str
+    model_type: str = "lstm"
 
 # ==================== Helper Functions ====================
 
@@ -151,40 +166,30 @@ def load_hsi_data():
     print("⚠️ HSI data not found")
     return False
 
-def load_trained_model(stock_code: str):
+def load_trained_model(stock_code: str, model_type: str):
     """Load a trained model and its scalers"""
     try:
-        # 嘗試加載 .keras 格式
-        model_path = f"{MODELS_PATH}/{stock_code}.keras"
-        scaler_path = f"{MODELS_PATH}/{stock_code}_scalers.pkl"
+        import pickle  # 確保在函數內部也導入
         
-        if not os.path.exists(model_path):
-            # 兼容舊的目錄格式
-            old_model_path = f"{MODELS_PATH}/{stock_code}"
-            if os.path.exists(old_model_path) and os.path.isdir(old_model_path):
-                model = tf.keras.models.load_model(old_model_path, compile=False)
-                # Recompile the model
-                model.compile(optimizer=Adam(learning_rate=0.001), loss='mse', metrics=[tf.keras.metrics.MeanAbsoluteError()])
-                
-                # Load scalers
-                import pickle
-                with open(scaler_path, 'rb') as f:
-                    scalers = pickle.load(f)
-                
-                return {
-                    'model': model,
-                    'scaler_X': scalers['scaler_X'],
-                    'scaler_y': scalers['scaler_y'],
-                    'available_features': scalers['available_features'],
-                    'lookback': scalers['lookback']
-                }
-            return None
-        
-        # 使用 .keras 格式加載
-        model = tf.keras.models.load_model(model_path)
+        if model_type == 'xgboost':
+            model_path = f"{MODELS_PATH}/{stock_code}_xgboost.pkl"
+            scaler_path = f"{MODELS_PATH}/{stock_code}_xgboost_scalers.pkl"
+            
+            if not os.path.exists(model_path):
+                return None
+            
+            with open(model_path, 'rb') as f:
+                model = pickle.load(f)
+        else:
+            model_path = f"{MODELS_PATH}/{stock_code}_{model_type}.keras"
+            scaler_path = f"{MODELS_PATH}/{stock_code}_{model_type}_scalers.pkl"
+            
+            if not os.path.exists(model_path):
+                return None
+            
+            model = tf.keras.models.load_model(model_path)
         
         # Load scalers
-        import pickle
         with open(scaler_path, 'rb') as f:
             scalers = pickle.load(f)
         
@@ -193,12 +198,11 @@ def load_trained_model(stock_code: str):
             'scaler_X': scalers['scaler_X'],
             'scaler_y': scalers['scaler_y'],
             'available_features': scalers['available_features'],
-            'lookback': scalers['lookback']
+            'lookback': scalers['lookback'],
+            'model_type': model_type
         }
     except Exception as e:
         print(f"Error loading model for {stock_code}: {str(e)}")
-        import traceback
-        traceback.print_exc()
         return None
 
 def add_technical_indicators(df, hsi_data=None):
@@ -268,24 +272,72 @@ def create_sequences(data, target, lookback):
         y.append(target[i])
     return np.array(X), np.array(y)
 
-def build_lstm_model(input_shape, lstm_units=50, dropout_rate=0.2):
-    """Build LSTM model"""
-    model = Sequential([
-        LSTM(lstm_units, return_sequences=True, input_shape=input_shape),
-        Dropout(dropout_rate),
-        LSTM(lstm_units, return_sequences=False),
-        Dropout(dropout_rate),
-        Dense(25, activation='relu'),
-        Dropout(dropout_rate),
-        Dense(1)
-    ])
-    # 使用自定義指標而不是字符串
+def build_lstm_model(input_shape, model_type='lstm', lstm_units=50, dropout_rate=0.2):
+    """Build LSTM or GRU model"""
+    model = Sequential()
+    
+    if model_type == 'lstm':
+        model.add(LSTM(lstm_units, return_sequences=True, input_shape=input_shape))
+        model.add(Dropout(dropout_rate))
+        model.add(LSTM(lstm_units, return_sequences=False))
+        model.add(Dropout(dropout_rate))
+    elif model_type == 'gru':
+        from tensorflow.keras.layers import GRU
+        model.add(GRU(lstm_units, return_sequences=True, input_shape=input_shape))
+        model.add(Dropout(dropout_rate))
+        model.add(GRU(lstm_units, return_sequences=False))
+        model.add(Dropout(dropout_rate))
+    
+    model.add(Dense(25, activation='relu'))
+    model.add(Dropout(dropout_rate))
+    model.add(Dense(1))
+    
     model.compile(
-        optimizer=Adam(learning_rate=0.001), 
-        loss='mse', 
+        optimizer=Adam(learning_rate=0.001),
+        loss='mse',
         metrics=[tf.keras.metrics.MeanAbsoluteError()]
     )
     return model
+
+def train_xgboost_model(X_train, y_train, X_val, y_val, X_test, y_test, scaler_y):
+    """Train XGBoost model for stock prediction"""
+    
+    # 將 3D 序列數據轉換為 2D（XGBoost 需要 2D 輸入）
+    n_samples, n_timesteps, n_features = X_train.shape
+    X_train_2d = X_train.reshape(n_samples, n_timesteps * n_features)
+    X_val_2d = X_val.reshape(X_val.shape[0], X_val.shape[1] * X_val.shape[2])
+    X_test_2d = X_test.reshape(X_test.shape[0], X_test.shape[1] * X_test.shape[2])
+    
+    # 訓練 XGBoost 模型
+    model = xgb.XGBRegressor(
+        n_estimators=100,
+        max_depth=6,
+        learning_rate=0.1,
+        subsample=0.8,
+        colsample_bytree=0.8,
+        random_state=42,
+        early_stopping_rounds=10,
+        eval_metric='mae'
+    )
+    
+    model.fit(
+        X_train_2d, y_train.flatten(),
+        eval_set=[(X_val_2d, y_val.flatten())],
+        verbose=False
+    )
+    
+    # 預測
+    predictions = model.predict(X_test_2d)
+    predictions = predictions.reshape(-1, 1)
+    predictions = scaler_y.inverse_transform(predictions)
+    y_test_actual = scaler_y.inverse_transform(y_test)
+    
+    # 計算指標
+    mae = float(mean_absolute_error(y_test_actual, predictions))
+    rmse = float(np.sqrt(mean_squared_error(y_test_actual, predictions)))
+    r2 = float(r2_score(y_test_actual, predictions))
+    
+    return model, {'mae': mae, 'rmse': rmse, 'r2': r2}, predictions, y_test_actual
 
 def generate_basic_visualization(stock_code: str, df: pd.DataFrame):
     """Generate basic visualization similar to basic_visualization.ipynb"""
@@ -505,7 +557,7 @@ async def get_sector_mapping():
 
 @app.post("/api/train")
 async def train_model(request: TrainRequest):
-    """Train LSTM model for a specific stock"""
+    """Train model for a specific stock"""
     global trained_models
     
     try:
@@ -563,66 +615,108 @@ async def train_model(request: TrainRequest):
         X_test = X[train_size+val_size:]
         y_test = y[train_size+val_size:]
         
-        # Build and train model
-        input_shape = (X_train.shape[1], X_train.shape[2])
-        model = build_lstm_model(input_shape)
+        # Train based on model type
+        if request.model_type == 'xgboost':
+            # Convert 3D to 2D for XGBoost
+            X_train_2d = X_train.reshape(X_train.shape[0], X_train.shape[1] * X_train.shape[2])
+            X_val_2d = X_val.reshape(X_val.shape[0], X_val.shape[1] * X_val.shape[2])
+            X_test_2d = X_test.reshape(X_test.shape[0], X_test.shape[1] * X_test.shape[2])
+            
+            # Train XGBoost model
+            model = xgb.XGBRegressor(
+                n_estimators=100,
+                max_depth=6,
+                learning_rate=0.1,
+                subsample=0.8,
+                colsample_bytree=0.8,
+                random_state=42,
+                eval_metric='mae'
+            )
+            
+            model.fit(
+                X_train_2d, y_train.flatten(),
+                eval_set=[(X_val_2d, y_val.flatten())],
+                verbose=False
+            )
+            
+            # Predict and evaluate
+            predictions = model.predict(X_test_2d)
+            predictions = predictions.reshape(-1, 1)
+            predictions = scaler_y.inverse_transform(predictions)
+            y_test_actual = scaler_y.inverse_transform(y_test)
+            
+            mae = float(mean_absolute_error(y_test_actual, predictions))
+            rmse = float(np.sqrt(mean_squared_error(y_test_actual, predictions)))
+            r2 = float(r2_score(y_test_actual, predictions))
+            metrics = {'mae': mae, 'rmse': rmse, 'r2': r2}
+            history = None
+            
+            # Save XGBoost model using pickle
+            model_path = f"{MODELS_PATH}/{request.stock_code}_xgboost.pkl"
+            with open(model_path, 'wb') as f:
+                pickle.dump(model, f)
+        else:
+            # Build and train LSTM/GRU model
+            input_shape = (X_train.shape[1], X_train.shape[2])
+            model = build_lstm_model(input_shape, request.model_type)
+            
+            early_stopping = EarlyStopping(monitor='val_loss', patience=10, restore_best_weights=True)
+            
+            history = model.fit(
+                X_train, y_train,
+                batch_size=32,
+                epochs=request.epochs,
+                validation_data=(X_val, y_val),
+                callbacks=[early_stopping],
+                verbose=0,
+                shuffle=False
+            )
+            
+            # Evaluate model
+            predictions = model.predict(X_test, verbose=0)
+            predictions = scaler_y.inverse_transform(predictions)
+            y_test_actual = scaler_y.inverse_transform(y_test)
+            
+            mae = float(mean_absolute_error(y_test_actual, predictions))
+            rmse = float(np.sqrt(mean_squared_error(y_test_actual, predictions)))
+            r2 = float(r2_score(y_test_actual, predictions))
+            metrics = {'mae': mae, 'rmse': rmse, 'r2': r2}
+            
+            # Save model using .keras format
+            model_path = f"{MODELS_PATH}/{request.stock_code}_{request.model_type}.keras"
+            model.save(model_path)
         
-        early_stopping = EarlyStopping(monitor='val_loss', patience=10, restore_best_weights=True)
-        
-        history = model.fit(
-            X_train, y_train,
-            batch_size=32,
-            epochs=request.epochs,
-            validation_data=(X_val, y_val),
-            callbacks=[early_stopping],
-            verbose=0,
-            shuffle=False
-        )
-        
-        # Evaluate model
-        predictions = model.predict(X_test, verbose=0)
-        predictions = scaler_y.inverse_transform(predictions)
-        y_test_actual = scaler_y.inverse_transform(y_test)
-        
-        mae = float(mean_absolute_error(y_test_actual, predictions))
-        rmse = float(np.sqrt(mean_squared_error(y_test_actual, predictions)))
-        r2 = float(r2_score(y_test_actual, predictions))
-        
-        # Save model using .keras format (Keras 3 native format)
-        model_path = f"{MODELS_PATH}/{request.stock_code}.keras"
-        model.save(model_path)
-        
-        # Also save scalers using pickle
-        import pickle
-        scaler_path = f"{MODELS_PATH}/{request.stock_code}_scalers.pkl"
+        # Save scalers - 確保 pickle 已經導入
+        scaler_path = f"{MODELS_PATH}/{request.stock_code}_{request.model_type}_scalers.pkl"
         with open(scaler_path, 'wb') as f:
             pickle.dump({
                 'scaler_X': scaler_X,
                 'scaler_y': scaler_y,
                 'available_features': available_features,
-                'lookback': lookback
+                'lookback': lookback,
+                'model_type': request.model_type
             }, f)
         
-        # Store model info
-        trained_models[request.stock_code] = {
+        # Store model info in memory
+        model_key = f"{request.stock_code}_{request.model_type}"
+        trained_models[model_key] = {
             'model': model,
-            'history': history.history,  # 保存 history 字典而不是整個對象
+            'history': history.history if history else None,
             'scaler_X': scaler_X,
             'scaler_y': scaler_y,
             'df': df,
             'available_features': available_features,
             'lookback': lookback,
-            'metrics': {'mae': mae, 'rmse': rmse, 'r2': r2}
+            'model_type': request.model_type,
+            'stock_code': request.stock_code,
+            'metrics': metrics
         }
         
         return {
             "status": "success",
             "stock_code": request.stock_code,
-            "metrics": {
-                "mae": mae,
-                "rmse": rmse,
-                "r2": r2
-            },
+            "model_type": request.model_type,
+            "metrics": metrics,
             "training_samples": len(X_train),
             "test_samples": len(X_test)
         }
@@ -634,7 +728,7 @@ async def train_model(request: TrainRequest):
         import traceback
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=str(e))
-    
+   
 @app.get("/api/basic_visualization/{stock_code}")
 async def basic_visualization(stock_code: str):
     """Generate basic visualization report (EDA)"""
@@ -655,20 +749,22 @@ async def basic_visualization(stock_code: str):
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
-@app.get("/api/analyze/{stock_code}")
-async def analyze_stock(stock_code: str):
+@app.post("/api/analyze")
+async def analyze_stock(request: AnalyzeRequest):
     """Generate comprehensive analysis report with 9 graphs"""
     try:
-        if stock_code not in trained_models:
+        model_key = f"{request.stock_code}_{request.model_type}"
+        
+        if model_key not in trained_models:
             # Try to load model if not in memory
-            model_info = load_trained_model(stock_code)
+            model_info = load_trained_model(request.stock_code, request.model_type)
             if model_info is None:
-                raise HTTPException(status_code=404, detail=f"Model for {stock_code} not found. Please train first.")
+                raise HTTPException(status_code=404, detail=f"Model for {request.stock_code} ({request.model_type}) not found. Please train first.")
             
             # Load stock data
-            file_path = f"{DATA_PATH}/{stock_code}.csv"
+            file_path = f"{DATA_PATH}/{request.stock_code}.csv"
             if not os.path.exists(file_path):
-                raise HTTPException(status_code=404, detail=f"Stock data for {stock_code} not found")
+                raise HTTPException(status_code=404, detail=f"Stock data for {request.stock_code} not found")
             
             df = pd.read_csv(file_path, index_col=0, parse_dates=True)
             
@@ -677,20 +773,23 @@ async def analyze_stock(stock_code: str):
             
             df = add_technical_indicators(df, hsi_data)
             
-            trained_models[stock_code] = {
+            trained_models[model_key] = {
                 'model': model_info['model'],
                 'scaler_X': model_info['scaler_X'],
                 'scaler_y': model_info['scaler_y'],
                 'df': df,
                 'available_features': model_info['available_features'],
                 'lookback': model_info['lookback'],
+                'model_type': request.model_type,
+                'stock_code': request.stock_code,
                 'metrics': {}
             }
         
-        model_info = trained_models[stock_code]
+        model_info = trained_models[model_key]
         df = model_info['df']
         lookback = model_info.get('lookback', 20)
         available_features = model_info['available_features']
+        model_type = model_info['model_type']
         
         # Prepare data
         X_data = model_info['scaler_X'].transform(df[available_features])
@@ -710,10 +809,22 @@ async def analyze_stock(stock_code: str):
         X_test = X[train_size+val_size:]
         y_test = y[train_size+val_size:]
         
-        # Predict
-        train_predict = model_info['model'].predict(X_train, verbose=0)
-        val_predict = model_info['model'].predict(X_val, verbose=0)
-        test_predict = model_info['model'].predict(X_test, verbose=0)
+        # Predict based on model type
+        if model_type == 'xgboost':
+            # Convert to 2D for XGBoost - 不要使用 verbose 參數
+            X_train_2d = X_train.reshape(X_train.shape[0], X_train.shape[1] * X_train.shape[2])
+            X_val_2d = X_val.reshape(X_val.shape[0], X_val.shape[1] * X_val.shape[2])
+            X_test_2d = X_test.reshape(X_test.shape[0], X_test.shape[1] * X_test.shape[2])
+            
+            # XGBoost predict 不接受 verbose 參數
+            train_predict = model_info['model'].predict(X_train_2d).reshape(-1, 1)
+            val_predict = model_info['model'].predict(X_val_2d).reshape(-1, 1)
+            test_predict = model_info['model'].predict(X_test_2d).reshape(-1, 1)
+        else:
+            # LSTM/GRU 可以使用 verbose=0
+            train_predict = model_info['model'].predict(X_train, verbose=0)
+            val_predict = model_info['model'].predict(X_val, verbose=0)
+            test_predict = model_info['model'].predict(X_test, verbose=0)
         
         # Inverse transform
         train_predict = model_info['scaler_y'].inverse_transform(train_predict)
@@ -742,22 +853,21 @@ async def analyze_stock(stock_code: str):
         min_len = min(len(actual_direction), len(pred_direction))
         direction_accuracy = np.mean(actual_direction[:min_len] == pred_direction[:min_len]) * 100
         
-        # Use fixed filename
-        plot_path = f"{REPORTS_PATH}/{stock_code}_LSTM.png"
+        # Generate plot
+        plot_path = f"{REPORTS_PATH}/{request.stock_code}_{model_type}_analysis.png"
         
-        # 確保目錄存在
+        # Ensure directory exists
         Path(REPORTS_PATH).mkdir(parents=True, exist_ok=True)
         
         # Create comprehensive 3x3 plot
         fig, axes = plt.subplots(3, 3, figsize=(20, 16))
-        fig.suptitle(f'{stock_code} - LSTM Stock Prediction Complete Analysis Report', 
+        fig.suptitle(f'{request.stock_code} - {model_type.upper()} Stock Prediction Complete Analysis Report', 
                      fontsize=16, fontweight='bold')
         
-        # 1. Training loss curve
+        # 1. Training loss curve (only for LSTM/GRU)
         ax1 = axes[0, 0]
-        if 'history' in model_info and model_info['history']:
+        if model_type != 'xgboost' and 'history' in model_info and model_info['history']:
             history = model_info['history']
-            # 檢查 history 是字典還是對象
             if isinstance(history, dict):
                 loss = history.get('loss', [])
                 val_loss = history.get('val_loss', [])
@@ -768,17 +878,18 @@ async def analyze_stock(stock_code: str):
             if loss and val_loss:
                 ax1.plot(loss, label='Training Loss', linewidth=2)
                 ax1.plot(val_loss, label='Validation Loss', linewidth=2)
-                ax1.set_title('Model Training Loss Curve', fontsize=12, fontweight='bold')
+                ax1.set_title(f'{model_type.upper()} Model Training Loss Curve', fontsize=12, fontweight='bold')
                 ax1.set_xlabel('Epoch')
                 ax1.set_ylabel('Loss')
                 ax1.legend()
                 ax1.grid(True, alpha=0.3)
             else:
                 ax1.text(0.5, 0.5, 'Training history not available', ha='center', va='center')
-                ax1.set_title('Model Training Loss Curve', fontsize=12, fontweight='bold')
+                ax1.set_title(f'{model_type.upper()} Training Loss Curve', fontsize=12, fontweight='bold')
         else:
-            ax1.text(0.5, 0.5, 'Training history not available', ha='center', va='center')
-            ax1.set_title('Model Training Loss Curve', fontsize=12, fontweight='bold')
+            ax1.text(0.5, 0.5, f'{model_type.upper()} does not have training loss curve', 
+                    ha='center', va='center', fontsize=12)
+            ax1.set_title(f'{model_type.upper()} Training Info', fontsize=12, fontweight='bold')
         
         # 2. Full period actual vs predicted
         ax2 = axes[0, 1]
@@ -787,10 +898,10 @@ async def analyze_stock(stock_code: str):
         all_pred = np.concatenate([train_predict.flatten(), val_predict.flatten(), test_predict.flatten()])
         
         ax2.plot(all_dates, all_actual, label='Actual Price', color='blue', linewidth=1.5, alpha=0.7)
-        ax2.plot(all_dates, all_pred, label='Predicted Price', color='red', linewidth=1.5, alpha=0.7)
+        ax2.plot(all_dates, all_pred, label=f'{model_type.upper()} Predicted Price', color='red', linewidth=1.5, alpha=0.7)
         ax2.axvline(x=train_dates[-1], color='green', linestyle='--', alpha=0.5, label='Train/Val Split')
         ax2.axvline(x=val_dates[-1], color='orange', linestyle='--', alpha=0.5, label='Val/Test Split')
-        ax2.set_title('Full Period: Actual vs Predicted', fontsize=12, fontweight='bold')
+        ax2.set_title(f'Full Period: Actual vs {model_type.upper()} Predicted', fontsize=12, fontweight='bold')
         ax2.set_xlabel('Date')
         ax2.set_ylabel('Stock Price (HKD)')
         ax2.legend(fontsize=8)
@@ -805,7 +916,7 @@ async def analyze_stock(stock_code: str):
         ax3.plot([min_val, max_val], [min_val, max_val], 'r--', linewidth=2, label='Perfect Prediction')
         ax3.fill_between([min_val, max_val], [min_val * 0.95, max_val * 0.95], 
                          [min_val * 1.05, max_val * 1.05], alpha=0.2, color='green', label='±5% Error Band')
-        ax3.set_title('Actual vs Predicted Values', fontsize=12, fontweight='bold')
+        ax3.set_title(f'{model_type.upper()}: Actual vs Predicted Values', fontsize=12, fontweight='bold')
         ax3.set_xlabel('Actual Price (HKD)')
         ax3.set_ylabel('Predicted Price (HKD)')
         ax3.legend()
@@ -814,7 +925,7 @@ async def analyze_stock(stock_code: str):
         # 4. Test set detailed comparison
         ax4 = axes[1, 0]
         ax4.plot(test_dates, y_test_actual, label='Actual Price', color='blue', linewidth=1.5)
-        ax4.plot(test_dates, test_predict, label='Predicted Price', color='red', linewidth=1.5)
+        ax4.plot(test_dates, test_predict, label=f'{model_type.upper()} Predicted Price', color='red', linewidth=1.5)
         ax4.set_title(f'Test Set: {test_dates[0].strftime("%Y-%m-%d")} to {test_dates[-1].strftime("%Y-%m-%d")}', 
                       fontsize=11, fontweight='bold')
         ax4.set_xlabel('Date')
@@ -829,7 +940,7 @@ async def analyze_stock(stock_code: str):
         ax5.axvline(x=0, color='red', linestyle='--', linewidth=2, label='Zero Error Line')
         ax5.axvline(x=np.mean(errors), color='green', linestyle='--', label=f'Mean Error: {np.mean(errors):.2f}')
         ax5.axvline(x=np.median(errors), color='orange', linestyle='--', label=f'Median Error: {np.median(errors):.2f}')
-        ax5.set_title('Test Set Prediction Error Distribution', fontsize=12, fontweight='bold')
+        ax5.set_title(f'{model_type.upper()} Test Set Prediction Error Distribution', fontsize=12, fontweight='bold')
         ax5.set_xlabel('Prediction Error (HKD)')
         ax5.set_ylabel('Frequency')
         ax5.legend()
@@ -845,7 +956,7 @@ async def analyze_stock(stock_code: str):
         
         bars = ax6.bar([f'{tol}%' for tol in tolerance_levels], accuracy_within_tolerance, 
                        color='steelblue', alpha=0.7)
-        ax6.set_title('Prediction Accuracy at Different Tolerance Levels', fontsize=12, fontweight='bold')
+        ax6.set_title(f'{model_type.upper()} Prediction Accuracy at Different Tolerance Levels', fontsize=12, fontweight='bold')
         ax6.set_xlabel('Error Tolerance')
         ax6.set_ylabel('Accuracy (%)')
         ax6.set_ylim(0, 100)
@@ -858,17 +969,31 @@ async def analyze_stock(stock_code: str):
         ax7 = axes[2, 0]
         last_data = df[available_features].values[-lookback:]
         last_data_scaled = model_info['scaler_X'].transform(last_data)
-        current_sequence = last_data_scaled.reshape(1, lookback, -1)
         
-        future_predictions = []
-        for _ in range(10):
-            pred = model_info['model'].predict(current_sequence, verbose=0)
-            future_predictions.append(pred[0, 0])
-            new_point = current_sequence[0, -1, :].copy()
-            current_sequence = np.roll(current_sequence, -1, axis=1)
-            current_sequence[0, -1, :] = new_point
+        if model_type == 'xgboost':
+            # XGBoost prediction for future
+            last_data_flat = last_data_scaled.flatten().reshape(1, -1)
+            future_predictions = []
+            current_data = last_data_flat.copy()
+            for _ in range(10):
+                pred = model_info['model'].predict(current_data)[0]
+                future_predictions.append(float(pred))
+                # Shift and add prediction for next step
+                current_data = np.roll(current_data, -1)
+                current_data[0, -1] = pred
+            future_predictions = np.array(future_predictions).reshape(-1, 1)
+        else:
+            current_sequence = last_data_scaled.reshape(1, lookback, -1)
+            future_predictions = []
+            for _ in range(10):
+                pred = model_info['model'].predict(current_sequence, verbose=0)
+                future_predictions.append(float(pred[0, 0]))
+                new_point = current_sequence[0, -1, :].copy()
+                current_sequence = np.roll(current_sequence, -1, axis=1)
+                current_sequence[0, -1, :] = new_point
+            future_predictions = np.array(future_predictions).reshape(-1, 1)
         
-        future_predictions = model_info['scaler_y'].inverse_transform(np.array(future_predictions).reshape(-1, 1))
+        future_predictions = model_info['scaler_y'].inverse_transform(future_predictions)
         
         # Generate future dates
         future_dates = []
@@ -880,10 +1005,10 @@ async def analyze_stock(stock_code: str):
             future_dates.append(current_date)
         
         ax7.plot(df.index[-60:], df['Close'].values[-60:], label='Historical Price', color='blue', linewidth=2)
-        ax7.plot(future_dates, future_predictions, label='Predicted Price', color='red', linestyle='--', marker='o', linewidth=2, markersize=4)
+        ax7.plot(future_dates, future_predictions, label=f'{model_type.upper()} Predicted Price', color='red', linestyle='--', marker='o', linewidth=2, markersize=4)
         ax7.fill_between(future_dates, future_predictions.flatten() * 0.95, future_predictions.flatten() * 1.05, 
                          alpha=0.2, color='red', label='95% Confidence Interval')
-        ax7.set_title('Next 10 Days Price Prediction', fontsize=12, fontweight='bold')
+        ax7.set_title(f'{model_type.upper()} Next 10 Days Price Prediction', fontsize=12, fontweight='bold')
         ax7.set_xlabel('Date')
         ax7.set_ylabel('Price (HKD)')
         ax7.legend()
@@ -895,7 +1020,8 @@ async def analyze_stock(stock_code: str):
         cm = confusion_matrix(actual_direction[:min_len], pred_direction[:min_len], labels=[-1, 1])
         direction_labels = ['Down', 'Up']
         im = ax8.imshow(cm, interpolation='nearest', cmap=plt.cm.Blues)
-        ax8.set_title(f'Price Direction Prediction\nAccuracy: {direction_accuracy:.1f}%', fontsize=12, fontweight='bold')
+        ax8.set_title(f'{model_type.upper()} Price Direction Prediction\nAccuracy: {direction_accuracy:.1f}%', 
+                      fontsize=12, fontweight='bold')
         ax8.set_xlabel('Predicted Direction')
         ax8.set_ylabel('Actual Direction')
         ax8.set_xticks([0, 1])
@@ -939,7 +1065,7 @@ async def analyze_stock(stock_code: str):
         plt.savefig(plot_path, dpi=100, bbox_inches='tight')
         plt.close()
         
-        return FileResponse(plot_path, media_type="image/png", filename=f"{stock_code}_LSTM.png")
+        return FileResponse(plot_path, media_type="image/png", filename=f"{request.stock_code}_{model_type}_analysis.png")
         
     except HTTPException:
         raise
@@ -947,26 +1073,27 @@ async def analyze_stock(stock_code: str):
         print(f"Analysis error: {str(e)}")
         import traceback
         traceback.print_exc()
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e))    
     
-    
-@app.get("/api/comparison_report")
-async def get_comparison_report():
-    """Generate comparison report for all trained models with sector analysis"""
+@app.get("/api/comparison_report/{model_type}")
+async def get_comparison_report(model_type: str):
+    """Generate comparison report for a specific model type"""
     try:
-        if not trained_models:
-            # Try to load all trained models
-            model_files = [f.replace('.keras', '') for f in os.listdir(MODELS_PATH) 
-                          if f.endswith('.keras')]
+        # Load all trained models of specified type
+        all_results = []
+        sector_performance = {}
+        
+        # Get all stock files
+        stock_files = [f.replace('.csv', '') for f in os.listdir(DATA_PATH) if f.endswith('.csv')]
+        
+        for stock_code in stock_files:
+            model_key = f"{stock_code}_{model_type}"
             
-            if not model_files:
-                raise HTTPException(status_code=404, detail="No trained models found")
-            
-            for stock_code in model_files:
-                model_info = load_trained_model(stock_code)
+            if model_key not in trained_models:
+                model_info = load_trained_model(stock_code, model_type)
                 if model_info is None:
                     continue
-                    
+                
                 file_path = f"{DATA_PATH}/{stock_code}.csv"
                 if os.path.exists(file_path):
                     df = pd.read_csv(file_path, index_col=0, parse_dates=True)
@@ -974,101 +1101,114 @@ async def get_comparison_report():
                         load_hsi_data()
                     df = add_technical_indicators(df, hsi_data)
                     
-                    trained_models[stock_code] = {
+                    trained_models[model_key] = {
                         'model': model_info['model'],
                         'scaler_X': model_info['scaler_X'],
                         'scaler_y': model_info['scaler_y'],
                         'df': df,
                         'available_features': model_info['available_features'],
                         'lookback': model_info['lookback'],
+                        'model_type': model_type,
+                        'stock_code': stock_code,
                         'metrics': {}
                     }
-        
-        # Collect metrics for all models with sector info
-        all_results = []
-        sector_performance = {}
-        
-        for stock_code, model_info in trained_models.items():
-            df = model_info['df']
-            lookback = model_info.get('lookback', 20)
-            available_features = model_info['available_features']
-            sector = get_stock_sector(stock_code)
             
-            # Prepare data for evaluation
-            X_data = model_info['scaler_X'].transform(df[available_features])
-            y_data = model_info['scaler_y'].transform(df[['Close']])
-            
-            X, y = create_sequences(X_data, y_data, lookback)
-            
-            n = len(X)
-            train_size = int(n * 0.7)
-            val_size = int(n * 0.15)
-            X_test = X[train_size+val_size:]
-            y_test = y[train_size+val_size:]
-            
-            if len(X_test) == 0:
-                continue
-            
-            predictions = model_info['model'].predict(X_test, verbose=0)
-            predictions = model_info['scaler_y'].inverse_transform(predictions)
-            y_test_actual = model_info['scaler_y'].inverse_transform(y_test)
-            
-            # 確保數值是標量 (scalar)
-            mae = float(mean_absolute_error(y_test_actual, predictions))
-            rmse = float(np.sqrt(mean_squared_error(y_test_actual, predictions)))
-            r2 = float(r2_score(y_test_actual, predictions))
-            
-            # 限制 R² 範圍，避免極端負值影響可視化
-            r2_display = max(-1.0, min(1.0, r2))  # 限制在 -1 到 1 之間
-            
-            # Predict next 5 days trend
-            last_data = df[available_features].values[-lookback:]
-            last_data_scaled = model_info['scaler_X'].transform(last_data)
-            current_sequence = last_data_scaled.reshape(1, lookback, -1)
-            
-            future_predictions = []
-            for _ in range(5):
-                pred = model_info['model'].predict(current_sequence, verbose=0)
-                future_predictions.append(float(pred[0, 0]))
-                new_point = current_sequence[0, -1, :].copy()
-                current_sequence = np.roll(current_sequence, -1, axis=1)
-                current_sequence[0, -1, :] = new_point
-            
-            future_predictions = model_info['scaler_y'].inverse_transform(np.array(future_predictions).reshape(-1, 1))
-            future_predictions_flat = [float(x) for x in future_predictions.flatten()]
-            future_trend = "Up" if future_predictions_flat[-1] > future_predictions_flat[0] else "Down"
-            future_change = float(((future_predictions_flat[-1] / future_predictions_flat[0] - 1) * 100))
-            
-            result = {
-                'stock_code': str(stock_code),
-                'stock_name': STOCK_NAMES.get(stock_code, str(stock_code)),
-                'sector': str(sector),
-                'mae': mae,
-                'rmse': rmse,
-                'r2_actual': r2,  # 實際 R²
-                'r2': r2_display,  # 用於顯示的 R²
-                'future_trend': future_trend,
-                'future_change': future_change
-            }
-            all_results.append(result)
-            
-            # Aggregate sector performance - 只使用有效的 R² 值進行平均
-            if sector not in sector_performance:
-                sector_performance[sector] = {'mae': [], 'r2': [], 'stocks': []}
-            
-            # 只添加有效的 R² 值（大於 -10 的才納入 sector 平均，避免極端值）
-            if r2 > -10:
-                sector_performance[sector]['mae'].append(mae)
-                sector_performance[sector]['r2'].append(r2_display)
-            sector_performance[sector]['stocks'].append(stock_code)
+            if model_key in trained_models:
+                model_info = trained_models[model_key]
+                df = model_info['df']
+                lookback = model_info.get('lookback', 20)
+                available_features = model_info['available_features']
+                sector = get_stock_sector(stock_code)
+                
+                # Prepare data for evaluation
+                X_data = model_info['scaler_X'].transform(df[available_features])
+                y_data = model_info['scaler_y'].transform(df[['Close']])
+                
+                X, y = create_sequences(X_data, y_data, lookback)
+                
+                n = len(X)
+                train_size = int(n * 0.7)
+                val_size = int(n * 0.15)
+                X_test = X[train_size+val_size:]
+                y_test = y[train_size+val_size:]
+                
+                if len(X_test) == 0:
+                    continue
+                
+                # Predict based on model type
+                if model_type == 'xgboost':
+                    X_test_2d = X_test.reshape(X_test.shape[0], X_test.shape[1] * X_test.shape[2])
+                    predictions = model_info['model'].predict(X_test_2d).reshape(-1, 1)
+                else:
+                    predictions = model_info['model'].predict(X_test, verbose=0)
+                
+                predictions = model_info['scaler_y'].inverse_transform(predictions)
+                y_test_actual = model_info['scaler_y'].inverse_transform(y_test)
+                
+                mae = float(mean_absolute_error(y_test_actual, predictions))
+                rmse = float(np.sqrt(mean_squared_error(y_test_actual, predictions)))
+                r2 = float(r2_score(y_test_actual, predictions))
+                r2_display = max(-1.0, min(1.0, r2))
+                
+                # Future prediction
+                last_data = df[available_features].values[-lookback:]
+                last_data_scaled = model_info['scaler_X'].transform(last_data)
+                
+                if model_type == 'xgboost':
+                    last_data_flat = last_data_scaled.flatten().reshape(1, -1)
+                    future_predictions = []
+                    current_data = last_data_flat.copy()
+                    for _ in range(5):
+                        pred = model_info['model'].predict(current_data)[0]
+                        future_predictions.append(float(pred))
+                        current_data = np.roll(current_data, -1)
+                        current_data[0, -1] = pred
+                    future_predictions = np.array(future_predictions).reshape(-1, 1)
+                else:
+                    current_sequence = last_data_scaled.reshape(1, lookback, -1)
+                    future_predictions = []
+                    for _ in range(5):
+                        pred = model_info['model'].predict(current_sequence, verbose=0)
+                        future_predictions.append(float(pred[0, 0]))
+                        new_point = current_sequence[0, -1, :].copy()
+                        current_sequence = np.roll(current_sequence, -1, axis=1)
+                        current_sequence[0, -1, :] = new_point
+                    future_predictions = np.array(future_predictions).reshape(-1, 1)
+                
+                future_predictions = model_info['scaler_y'].inverse_transform(future_predictions)
+                future_predictions_flat = [float(x) for x in future_predictions.flatten()]
+                future_trend = "Up" if future_predictions_flat[-1] > future_predictions_flat[0] else "Down"
+                future_change = float(((future_predictions_flat[-1] / future_predictions_flat[0] - 1) * 100))
+                
+                result = {
+                    'stock_code': str(stock_code),
+                    'stock_name': STOCK_NAMES.get(stock_code, str(stock_code)),
+                    'sector': str(sector),
+                    'mae': mae,
+                    'rmse': rmse,
+                    'r2': r2_display,
+                    'r2_actual': r2,
+                    'future_trend': future_trend,
+                    'future_change': future_change
+                }
+                all_results.append(result)
+                
+                # Aggregate sector performance
+                if sector not in sector_performance:
+                    sector_performance[sector] = {'mae': [], 'r2': [], 'stocks': []}
+                
+                if r2 > -10:
+                    sector_performance[sector]['mae'].append(mae)
+                    sector_performance[sector]['r2'].append(r2_display)
+                sector_performance[sector]['stocks'].append(stock_code)
         
         if not all_results:
-            raise HTTPException(status_code=404, detail="No evaluation data available")
+            raise HTTPException(status_code=404, detail=f"No trained models found for {model_type}")
         
-        # Calculate sector averages
+        # 在這裡定義 sector_avg - 修正點
         sector_avg = []
         for sector, data in sector_performance.items():
-            if data['r2']:  # 確保有有效的 R² 值
+            if data['r2']:
                 avg_r2 = float(np.mean(data['r2']))
                 avg_mae = float(np.mean(data['mae'])) if data['mae'] else 0
             else:
@@ -1083,13 +1223,13 @@ async def get_comparison_report():
             })
         sector_avg.sort(key=lambda x: x['avg_r2'], reverse=True)
         
-        # Sort results by R² (使用實際 R² 排序，但用顯示值繪圖)
+        # Sort results by R²
         all_results.sort(key=lambda x: x['r2_actual'], reverse=True)
         
-        # Generate comparison plot with sector colors
-        plot_path = f"{REPORTS_PATH}/comparison_report.png"
+        # Generate comparison plot
+        plot_path = f"{REPORTS_PATH}/comparison_{model_type}.png"
         
-        # 確保目錄存在
+        # Ensure directory exists
         Path(REPORTS_PATH).mkdir(parents=True, exist_ok=True)
         
         fig = plt.figure(figsize=(20, 14))
@@ -1102,35 +1242,31 @@ async def get_comparison_report():
             'Other': '#96CEB4'
         }
         
-        # 1. MAE comparison by stock (colored by sector)
+        # 1. MAE comparison by stock
         ax1 = plt.subplot(2, 3, 1)
         stocks = [r['stock_code'] for r in all_results]
         mae_values = [r['mae'] for r in all_results]
         colors = [sector_colors.get(r['sector'], '#96CEB4') for r in all_results]
         bars1 = ax1.bar(stocks, mae_values, color=colors)
-        ax1.set_title('Mean Absolute Error (MAE) by Stock\n(Lower is Better)', fontsize=12, fontweight='bold')
+        ax1.set_title(f'{model_type.upper()} - Mean Absolute Error (MAE) by Stock\n(Lower is Better)', fontsize=12, fontweight='bold')
         ax1.set_ylabel('MAE (HKD)')
         ax1.set_xlabel('Stock Code')
         plt.setp(ax1.xaxis.get_majorticklabels(), rotation=45, ha='right')
         ax1.grid(True, alpha=0.3, axis='y')
         
-        # 添加數值標籤
         for bar, val in zip(bars1, mae_values):
             height = bar.get_height()
             ax1.text(bar.get_x() + bar.get_width()/2., height, f'{val:.2f}', 
                     ha='center', va='bottom', fontsize=8)
         
-        # 2. R² comparison by stock (colored by sector) - 限制顯示範圍
+        # 2. R² comparison by stock
         ax2 = plt.subplot(2, 3, 2)
         r2_values = [r['r2'] for r in all_results]
         bars2 = ax2.bar(stocks, r2_values, color=colors)
-        
-        # 添加參考線
         ax2.axhline(y=0.8, color='green', linestyle='--', label='Excellent (0.8)', alpha=0.5, linewidth=1)
         ax2.axhline(y=0.5, color='orange', linestyle='--', label='Good (0.5)', alpha=0.5, linewidth=1)
         ax2.axhline(y=0, color='red', linestyle='--', label='Baseline (0)', alpha=0.5, linewidth=1)
         
-        # 設置 Y 軸範圍，避免極端負值
         min_r2 = min(r2_values)
         max_r2 = max(r2_values)
         if min_r2 < -1:
@@ -1138,14 +1274,13 @@ async def get_comparison_report():
         else:
             ax2.set_ylim(min(min_r2 - 0.1, -0.5), max(1, max_r2 + 0.1))
         
-        ax2.set_title('R² Score by Stock\n(Higher is Better, >0 = Better than Baseline)', fontsize=12, fontweight='bold')
+        ax2.set_title(f'{model_type.upper()} - R² Score by Stock\n(Higher is Better)', fontsize=12, fontweight='bold')
         ax2.set_ylabel('R² Score')
         ax2.set_xlabel('Stock Code')
         ax2.legend(fontsize=8, loc='lower right')
         plt.setp(ax2.xaxis.get_majorticklabels(), rotation=45, ha='right')
         ax2.grid(True, alpha=0.3, axis='y')
         
-        # 添加數值標籤
         for bar, val in zip(bars2, r2_values):
             height = bar.get_height()
             val_display = f'{val:.3f}'
@@ -1155,41 +1290,45 @@ async def get_comparison_report():
         
         # 3. Sector Performance Comparison - MAE
         ax3 = plt.subplot(2, 3, 3)
-        sectors = [s['sector'] for s in sector_avg]
-        sector_mae = [s['avg_mae'] for s in sector_avg]
-        sector_colors_list = [sector_colors.get(s, '#96CEB4') for s in sectors]
-        bars3 = ax3.bar(sectors, sector_mae, color=sector_colors_list)
-        ax3.set_title('Sector Average MAE Comparison\n(Lower is Better)', fontsize=12, fontweight='bold')
-        ax3.set_ylabel('Average MAE (HKD)')
-        ax3.set_xlabel('Sector')
-        ax3.grid(True, alpha=0.3, axis='y')
-        
-        # Add value labels on bars
-        for bar, val in zip(bars3, sector_mae):
-            height = bar.get_height()
-            ax3.text(bar.get_x() + bar.get_width()/2., height, f'{val:.2f}', 
-                    ha='center', va='bottom', fontsize=10)
+        if sector_avg:  # 確保 sector_avg 有數據
+            sectors = [s['sector'] for s in sector_avg]
+            sector_mae = [s['avg_mae'] for s in sector_avg]
+            sector_colors_list = [sector_colors.get(s, '#96CEB4') for s in sectors]
+            bars3 = ax3.bar(sectors, sector_mae, color=sector_colors_list)
+            ax3.set_title(f'{model_type.upper()} - Sector Average MAE Comparison\n(Lower is Better)', fontsize=12, fontweight='bold')
+            ax3.set_ylabel('Average MAE (HKD)')
+            ax3.set_xlabel('Sector')
+            ax3.grid(True, alpha=0.3, axis='y')
+            
+            for bar, val in zip(bars3, sector_mae):
+                height = bar.get_height()
+                ax3.text(bar.get_x() + bar.get_width()/2., height, f'{val:.2f}', 
+                        ha='center', va='bottom', fontsize=10)
+        else:
+            ax3.text(0.5, 0.5, 'No sector data available', ha='center', va='center')
+            ax3.set_title(f'{model_type.upper()} - Sector Average MAE Comparison', fontsize=12, fontweight='bold')
         
         # 4. Sector Performance Comparison - R²
         ax4 = plt.subplot(2, 3, 4)
-        sector_r2 = [s['avg_r2'] for s in sector_avg]
-        bars4 = ax4.bar(sectors, sector_r2, color=sector_colors_list)
-        
-        # 添加參考線
-        ax4.axhline(y=0.8, color='green', linestyle='--', label='Excellent', alpha=0.5, linewidth=1)
-        ax4.axhline(y=0.5, color='orange', linestyle='--', label='Good', alpha=0.5, linewidth=1)
-        ax4.axhline(y=0, color='red', linestyle='--', label='Baseline', alpha=0.5, linewidth=1)
-        
-        ax4.set_title('Sector Average R² Score Comparison\n(Higher is Better)', fontsize=12, fontweight='bold')
-        ax4.set_ylabel('Average R² Score')
-        ax4.set_xlabel('Sector')
-        ax4.legend(fontsize=8)
-        ax4.grid(True, alpha=0.3, axis='y')
-        
-        for bar, val in zip(bars4, sector_r2):
-            height = bar.get_height()
-            ax4.text(bar.get_x() + bar.get_width()/2., height, f'{val:.3f}', 
-                    ha='center', va='bottom' if height > -0.3 else 'top', fontsize=10)
+        if sector_avg:  # 確保 sector_avg 有數據
+            sector_r2 = [s['avg_r2'] for s in sector_avg]
+            bars4 = ax4.bar(sectors, sector_r2, color=sector_colors_list)
+            ax4.axhline(y=0.8, color='green', linestyle='--', label='Excellent', alpha=0.5, linewidth=1)
+            ax4.axhline(y=0.5, color='orange', linestyle='--', label='Good', alpha=0.5, linewidth=1)
+            ax4.axhline(y=0, color='red', linestyle='--', label='Baseline', alpha=0.5, linewidth=1)
+            ax4.set_title(f'{model_type.upper()} - Sector Average R² Score Comparison\n(Higher is Better)', fontsize=12, fontweight='bold')
+            ax4.set_ylabel('Average R² Score')
+            ax4.set_xlabel('Sector')
+            ax4.legend(fontsize=8)
+            ax4.grid(True, alpha=0.3, axis='y')
+            
+            for bar, val in zip(bars4, sector_r2):
+                height = bar.get_height()
+                ax4.text(bar.get_x() + bar.get_width()/2., height, f'{val:.3f}', 
+                        ha='center', va='bottom' if height > -0.3 else 'top', fontsize=10)
+        else:
+            ax4.text(0.5, 0.5, 'No sector data available', ha='center', va='center')
+            ax4.set_title(f'{model_type.upper()} - Sector Average R² Score Comparison', fontsize=12, fontweight='bold')
         
         # 5. Future prediction trend by stock
         ax5 = plt.subplot(2, 3, 5)
@@ -1197,44 +1336,37 @@ async def get_comparison_report():
         trend_colors = ['green' if r['future_trend'] == 'Up' else 'red' for r in all_results]
         bars5 = ax5.bar(stocks, future_changes, color=trend_colors)
         ax5.axhline(y=0, color='black', linestyle='-', linewidth=1)
-        ax5.set_title('Next 5 Days Predicted Change (%)\n(Green=Up, Red=Down)', fontsize=12, fontweight='bold')
+        ax5.set_title(f'{model_type.upper()} - Next 5 Days Predicted Change (%)\n(Green=Up, Red=Down)', fontsize=12, fontweight='bold')
         ax5.set_ylabel('Change Percentage (%)')
         ax5.set_xlabel('Stock Code')
         plt.setp(ax5.xaxis.get_majorticklabels(), rotation=45, ha='right')
         ax5.grid(True, alpha=0.3, axis='y')
         
-        # 添加數值標籤
         for bar, val in zip(bars5, future_changes):
             height = bar.get_height()
             va = 'bottom' if height > 0 else 'top'
             ax5.text(bar.get_x() + bar.get_width()/2., height, f'{val:.1f}%', 
                     ha='center', va=va, fontsize=8)
         
-        # 6. Comprehensive performance score (改進算法)
+        # 6. Comprehensive performance score
         ax6 = plt.subplot(2, 3, 6)
-        
-        # 改進的綜合分數計算 - 只使用 MAE 和有效的 R²
         mae_array = np.array([float(x) for x in mae_values])
         r2_array = np.array([float(x) for x in r2_values])
         
-        # 正規化 MAE (越小越好)
         if np.max(mae_array) > 0:
             norm_mae = 1 - (mae_array / np.max(mae_array))
         else:
             norm_mae = np.zeros_like(mae_array)
         
-        # 正規化 R² (將 -1 到 1 映射到 0 到 1，並將負值設為 0)
-        norm_r2 = np.clip((r2_array + 1) / 2, 0, 1)  # 將 -1~1 映射到 0~1，並限制範圍
-        # 如果 R² 為負，則視為表現不佳
-        norm_r2 = np.where(r2_array < 0, norm_r2 * 0.3, norm_r2)  # 負 R² 加權降低
+        norm_r2 = np.clip((r2_array + 1) / 2, 0, 1)
+        norm_r2 = np.where(r2_array < 0, norm_r2 * 0.3, norm_r2)
         
-        # 綜合分數 (MAE 權重 0.4, R² 權重 0.6)
         combined_score = (norm_mae * 0.4 + norm_r2 * 0.6) * 100
-        combined_score = np.clip(combined_score, 0, 100)  # 限制在 0-100 之間
+        combined_score = np.clip(combined_score, 0, 100)
         combined_score = [float(x) for x in combined_score]
         
         bars6 = ax6.bar(stocks, combined_score, color=colors)
-        ax6.set_title('Comprehensive Performance Score (0-100)\n(Higher is Better)', fontsize=12, fontweight='bold')
+        ax6.set_title(f'{model_type.upper()} - Comprehensive Performance Score (0-100)\n(Higher is Better)', fontsize=12, fontweight='bold')
         ax6.set_ylabel('Score')
         ax6.set_xlabel('Stock Code')
         plt.setp(ax6.xaxis.get_majorticklabels(), rotation=45, ha='right')
@@ -1246,43 +1378,38 @@ async def get_comparison_report():
             ax6.text(bar.get_x() + bar.get_width()/2., height, f'{val:.1f}', 
                     ha='center', va='bottom', fontsize=8)
         
-        plt.suptitle('Stock Model Performance Comparison Report', fontsize=16, fontweight='bold', y=1.02)
+        plt.suptitle(f'{model_type.upper()} Model Performance Comparison Report', fontsize=16, fontweight='bold', y=1.02)
         plt.tight_layout()
         plt.savefig(plot_path, dpi=120, bbox_inches='tight')
         plt.close()
         
-        return FileResponse(plot_path, media_type="image/png", filename="comparison_report.png")
+        return FileResponse(plot_path, media_type="image/png", filename=f"comparison_{model_type}.png")
         
     except HTTPException:
         raise
     except Exception as e:
-        print(f"Error in comparison report: {str(e)}")
+        print(f"Comparison report error: {str(e)}")
         import traceback
         traceback.print_exc()
-        raise HTTPException(status_code=500, detail=str(e))
-    
+        raise HTTPException(status_code=500, detail=str(e))  
+
 @app.get("/api/model_status/{stock_code}")
 async def get_model_status(stock_code: str):
-    """Get training status for a specific stock"""
-    if stock_code in trained_models:
-        metrics = trained_models[stock_code].get('metrics', {})
-        return {
-            "status": "trained",
-            "metrics": metrics
-        }
-    else:
-        # Check if model files exist
-        model_path = f"{MODELS_PATH}/{stock_code}"
-        if os.path.exists(model_path):
-            return {
-                "status": "trained",
-                "metrics": {}
-            }
+    """Get training status for all model types"""
+    status = {}
+    
+    for model_type in ['lstm', 'gru', 'xgboost']:
+        if model_type == 'xgboost':
+            model_path = f"{MODELS_PATH}/{stock_code}_xgboost.pkl"
         else:
-            return {
-                "status": "not_trained",
-                "metrics": {}
-            }
+            model_path = f"{MODELS_PATH}/{stock_code}_{model_type}.keras"
+        
+        if os.path.exists(model_path):
+            status[model_type] = "trained"
+        else:
+            status[model_type] = "not_trained"
+    
+    return {"status": status}
 
 if __name__ == "__main__":
     import uvicorn

@@ -12,14 +12,17 @@ const DataManagement: React.FC = () => {
   const [hsiLoading, setHsiLoading] = useState<boolean>(false);
   
   const [trainStockCode, setTrainStockCode] = useState<string>('0700.HK');
+  const [selectedModelType, setSelectedModelType] = useState<string>('lstm');
   const [epochs, setEpochs] = useState<number>(30);
   const [lookback, setLookback] = useState<number>(20);
   const [trainStatus, setTrainStatus] = useState<string>('');
   const [trainLoading, setTrainLoading] = useState<boolean>(false);
   const [trainAllLoading, setTrainAllLoading] = useState<boolean>(false);
-  const [trainProgress, setTrainProgress] = useState<{current: number; total: number; currentStock: string}>({current: 0, total: 0, currentStock: ''});
+  const [trainProgress, setTrainProgress] = useState<{current: number; total: number; currentStock: string; currentModel: string}>({
+    current: 0, total: 0, currentStock: '', currentModel: ''
+  });
   const [availableStocks, setAvailableStocks] = useState<any[]>([]);
-  const [modelStatusMap, setModelStatusMap] = useState<{[key: string]: any}>({}); // 新增：存儲所有股票的模型狀態
+  const [modelStatusMap, setModelStatusMap] = useState<{[key: string]: any}>({});
   
   // Sector mapping
   const [sectorMapping, setSectorMapping] = useState<any>({
@@ -65,10 +68,15 @@ const DataManagement: React.FC = () => {
     for (const stock of availableStocks) {
       try {
         const response = await axios.get(`${API_BASE_URL}/api/model_status/${stock.code}`);
-        statusMap[stock.code] = response.data;
+        // 修正：API 返回的是 { status: {...} }，所以需要取 response.data.status
+        statusMap[stock.code] = response.data.status;
       } catch (error) {
         console.error(`Failed to fetch status for ${stock.code}:`, error);
-        statusMap[stock.code] = { status: 'not_trained', metrics: {} };
+        statusMap[stock.code] = {
+          lstm: 'not_trained',
+          gru: 'not_trained',
+          xgboost: 'not_trained'
+        };
       }
     }
     setModelStatusMap(statusMap);
@@ -80,7 +88,7 @@ const DataManagement: React.FC = () => {
       const response = await axios.get(`${API_BASE_URL}/api/model_status/${stockCode}`);
       setModelStatusMap(prev => ({
         ...prev,
-        [stockCode]: response.data
+        [stockCode]: response.data.status  // 修正：取 response.data.status
       }));
     } catch (error) {
       console.error(`Failed to fetch status for ${stockCode}:`, error);
@@ -142,7 +150,7 @@ const DataManagement: React.FC = () => {
         sector_mapping: sectorMapping
       });
       setDownloadStatus('✅ Sector mapping saved successfully!');
-      await fetchAvailableStocks(); // 重新加載股票以更新 sector 信息
+      await fetchAvailableStocks();
     } catch (error: any) {
       setDownloadStatus(`❌ Failed to save sector mapping: ${error.response?.data?.detail || error.message}`);
     } finally {
@@ -157,14 +165,15 @@ const DataManagement: React.FC = () => {
     try {
       const response = await axios.post(`${API_BASE_URL}/api/train`, {
         stock_code: trainStockCode,
+        model_type: selectedModelType,
         lookback: lookback,
         epochs: epochs
       });
       
       if (response.data.status === 'success') {
-        setTrainStatus(`✅ Training successful! Stock: ${trainStockCode}, MAE: ${response.data.metrics.mae.toFixed(2)}, R²: ${response.data.metrics.r2.toFixed(4)}`);
-        await fetchSingleModelStatus(trainStockCode); // 更新該股票的模型狀態
-        await fetchAvailableStocks(); // 刷新股票列表
+        setTrainStatus(`✅ Training successful! Model: ${selectedModelType.toUpperCase()}, Stock: ${trainStockCode}, MAE: ${response.data.metrics.mae.toFixed(2)}, R²: ${response.data.metrics.r2.toFixed(4)}`);
+        await fetchSingleModelStatus(trainStockCode);
+        await fetchAvailableStocks();
       }
     } catch (error: any) {
       setTrainStatus(`❌ Training failed: ${error.response?.data?.detail || error.message}`);
@@ -181,7 +190,7 @@ const DataManagement: React.FC = () => {
     
     setTrainAllLoading(true);
     setTrainStatus('');
-    setTrainProgress({ current: 0, total: availableStocks.length, currentStock: '' });
+    setTrainProgress({ current: 0, total: availableStocks.length, currentStock: '', currentModel: selectedModelType });
     
     let successCount = 0;
     let failCount = 0;
@@ -192,36 +201,38 @@ const DataManagement: React.FC = () => {
       setTrainProgress({ 
         current: i + 1, 
         total: availableStocks.length, 
-        currentStock: stock.code 
+        currentStock: stock.code,
+        currentModel: selectedModelType
       });
       
       try {
         const response = await axios.post(`${API_BASE_URL}/api/train`, {
           stock_code: stock.code,
+          model_type: selectedModelType,
           lookback: lookback,
           epochs: epochs
         });
         
         if (response.data.status === 'success') {
           successCount++;
-          results.push(`✅ ${stock.code}: MAE=${response.data.metrics.mae.toFixed(2)}, R²=${response.data.metrics.r2.toFixed(4)}`);
-          await fetchSingleModelStatus(stock.code); // 更新該股票的模型狀態
+          results.push(`✅ ${stock.code} (${selectedModelType.toUpperCase()}): MAE=${response.data.metrics.mae.toFixed(2)}, R²=${response.data.metrics.r2.toFixed(4)}`);
+          await fetchSingleModelStatus(stock.code);
         } else {
           failCount++;
-          results.push(`❌ ${stock.code}: Training failed`);
+          results.push(`❌ ${stock.code} (${selectedModelType.toUpperCase()}): Training failed`);
         }
       } catch (error: any) {
         failCount++;
-        results.push(`❌ ${stock.code}: ${error.response?.data?.detail || error.message}`);
+        results.push(`❌ ${stock.code} (${selectedModelType.toUpperCase()}): ${error.response?.data?.detail || error.message}`);
       }
     }
     
     // Display summary
-    const summary = `📊 Training Complete!\nSuccess: ${successCount}, Failed: ${failCount}\n\n${results.join('\n')}`;
+    const summary = `📊 Training Complete! (Model: ${selectedModelType.toUpperCase()})\nSuccess: ${successCount}, Failed: ${failCount}\n\n${results.join('\n')}`;
     setTrainStatus(summary);
-    setTrainProgress({ current: 0, total: 0, currentStock: '' });
+    setTrainProgress({ current: 0, total: 0, currentStock: '', currentModel: '' });
     setTrainAllLoading(false);
-    await fetchAvailableStocks(); // 刷新股票列表
+    await fetchAvailableStocks();
   };
   
   const updateSectorStocks = (sector: string, stocks: string) => {
@@ -229,6 +240,13 @@ const DataManagement: React.FC = () => {
       ...sectorMapping,
       [sector]: stocks.split(',').map(s => s.trim()).filter(s => s)
     });
+  };
+  
+  // 獲取模型狀態的輔助函數
+  const getModelStatus = (stockCode: string, modelType: string): string => {
+    const status = modelStatusMap[stockCode];
+    if (!status) return 'not_trained';
+    return status[modelType] || 'not_trained';
   };
   
   return (
@@ -333,7 +351,20 @@ const DataManagement: React.FC = () => {
       </div>
       
       <div className="card">
-        <h3>🤖 Train LSTM Model</h3>
+        <h3>🤖 Train LSTM/GRU/XGBoost Model</h3>
+        
+        <div className="form-group">
+          <label>Model Type:</label>
+          <select 
+            value={selectedModelType} 
+            onChange={(e) => setSelectedModelType(e.target.value)}
+            style={{ width: '100%', padding: '0.75rem', borderRadius: '5px', border: '1px solid #ddd' }}
+          >
+            <option value="lstm">LSTM (Long Short-Term Memory)</option>
+            <option value="gru">GRU (Gated Recurrent Unit)</option>
+            <option value="xgboost">XGBoost</option>
+          </select>
+        </div>
         
         <div className="form-group">
           <label>Training Parameters:</label>
@@ -350,7 +381,7 @@ const DataManagement: React.FC = () => {
               />
             </div>
             <div style={{ flex: 1 }}>
-              <label style={{ fontSize: '0.9rem' }}>Epochs:</label>
+              <label style={{ fontSize: '0.9rem' }}>Epochs (for LSTM/GRU):</label>
               <input
                 type="number"
                 value={epochs}
@@ -387,7 +418,7 @@ const DataManagement: React.FC = () => {
             onClick={handleTrain}
             disabled={trainLoading}
           >
-            {trainLoading ? 'Training...' : '🎯 Train Selected Stock'}
+            {trainLoading ? 'Training...' : `🎯 Train ${selectedModelType.toUpperCase()} (Selected Stock)`}
           </button>
           
           <button 
@@ -396,14 +427,14 @@ const DataManagement: React.FC = () => {
             disabled={trainAllLoading || availableStocks.length === 0}
             style={{ backgroundColor: '#dc3545' }}
           >
-            {trainAllLoading ? 'Training All...' : '🔥 Train All Stocks'}
+            {trainAllLoading ? 'Training All...' : `🔥 Train All Stocks (${selectedModelType.toUpperCase()})`}
           </button>
         </div>
         
         {trainAllLoading && (
           <div className="status-message status-info" style={{ marginTop: '1rem' }}>
             <strong>Training Progress:</strong> {trainProgress.current} / {trainProgress.total}<br />
-            <strong>Currently Training:</strong> {trainProgress.currentStock}
+            <strong>Currently Training:</strong> {trainProgress.currentStock} ({trainProgress.currentModel.toUpperCase()})
             <div style={{ 
               marginTop: '0.5rem', 
               width: '100%', 
@@ -441,7 +472,7 @@ const DataManagement: React.FC = () => {
       </div>
       
       <div className="card">
-        <h3>📊 Available Stocks</h3>
+        <h3>📊 Available Stocks & Model Status</h3>
         {availableStocks.length > 0 ? (
           <table style={{ width: '100%', borderCollapse: 'collapse' }}>
             <thead>
@@ -452,14 +483,16 @@ const DataManagement: React.FC = () => {
                 <th style={{ textAlign: 'left', padding: '10px', borderBottom: '2px solid #ddd' }}>Date From</th>
                 <th style={{ textAlign: 'left', padding: '10px', borderBottom: '2px solid #ddd' }}>Date To</th>
                 <th style={{ textAlign: 'right', padding: '10px', borderBottom: '2px solid #ddd' }}>Records</th>
-                <th style={{ textAlign: 'center', padding: '10px', borderBottom: '2px solid #ddd' }}>Status</th>
+                <th style={{ textAlign: 'center', padding: '10px', borderBottom: '2px solid #ddd' }}>LSTM</th>
+                <th style={{ textAlign: 'center', padding: '10px', borderBottom: '2px solid #ddd' }}>GRU</th>
+                <th style={{ textAlign: 'center', padding: '10px', borderBottom: '2px solid #ddd' }}>XGBoost</th>
               </tr>
             </thead>
             <tbody>
               {availableStocks.map((stock: any) => {
-                const modelStatus = modelStatusMap[stock.code];
-                const isTrained = modelStatus?.status === 'trained';
-                const r2Score = modelStatus?.metrics?.r2;
+                const lstmStatus = getModelStatus(stock.code, 'lstm');
+                const gruStatus = getModelStatus(stock.code, 'gru');
+                const xgboostStatus = getModelStatus(stock.code, 'xgboost');
                 
                 return (
                   <tr key={stock.code}>
@@ -482,16 +515,44 @@ const DataManagement: React.FC = () => {
                     <td style={{ padding: '8px', borderBottom: '1px solid #ddd' }}>{stock.date_to}</td>
                     <td style={{ padding: '8px', borderBottom: '1px solid #ddd', textAlign: 'right' }}>{stock.records}</td>
                     <td style={{ padding: '8px', borderBottom: '1px solid #ddd', textAlign: 'center' }}>
-                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '8px' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '5px' }}>
                         <span style={{
                           display: 'inline-block',
                           width: '10px',
                           height: '10px',
                           borderRadius: '50%',
-                          backgroundColor: isTrained ? '#28a745' : '#dc3545'
+                          backgroundColor: lstmStatus === 'trained' ? '#28a745' : '#dc3545'
                         }}></span>
-                        <span style={{ fontSize: '0.85rem' }}>
-                          {isTrained ? `Trained ${r2Score ? `(R²: ${r2Score.toFixed(3)})` : ''}` : 'Not Trained'}
+                        <span style={{ fontSize: '0.8rem' }}>
+                          {lstmStatus === 'trained' ? '✓' : '✗'}
+                        </span>
+                      </div>
+                    </td>
+                    <td style={{ padding: '8px', borderBottom: '1px solid #ddd', textAlign: 'center' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '5px' }}>
+                        <span style={{
+                          display: 'inline-block',
+                          width: '10px',
+                          height: '10px',
+                          borderRadius: '50%',
+                          backgroundColor: gruStatus === 'trained' ? '#28a745' : '#dc3545'
+                        }}></span>
+                        <span style={{ fontSize: '0.8rem' }}>
+                          {gruStatus === 'trained' ? '✓' : '✗'}
+                        </span>
+                      </div>
+                    </td>
+                    <td style={{ padding: '8px', borderBottom: '1px solid #ddd', textAlign: 'center' }}>
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '5px' }}>
+                        <span style={{
+                          display: 'inline-block',
+                          width: '10px',
+                          height: '10px',
+                          borderRadius: '50%',
+                          backgroundColor: xgboostStatus === 'trained' ? '#28a745' : '#dc3545'
+                        }}></span>
+                        <span style={{ fontSize: '0.8rem' }}>
+                          {xgboostStatus === 'trained' ? '✓' : '✗'}
                         </span>
                       </div>
                     </td>
