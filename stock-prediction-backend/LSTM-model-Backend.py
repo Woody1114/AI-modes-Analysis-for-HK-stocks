@@ -169,7 +169,7 @@ def load_hsi_data():
 def load_trained_model(stock_code: str, model_type: str):
     """Load a trained model and its scalers"""
     try:
-        import pickle  # 確保在函數內部也導入
+        import pickle
         
         if model_type == 'xgboost':
             model_path = f"{MODELS_PATH}/{stock_code}_xgboost.pkl"
@@ -189,7 +189,7 @@ def load_trained_model(stock_code: str, model_type: str):
             
             model = tf.keras.models.load_model(model_path)
         
-        # Load scalers
+        # Load scalers and history
         with open(scaler_path, 'rb') as f:
             scalers = pickle.load(f)
         
@@ -199,7 +199,8 @@ def load_trained_model(stock_code: str, model_type: str):
             'scaler_y': scalers['scaler_y'],
             'available_features': scalers['available_features'],
             'lookback': scalers['lookback'],
-            'model_type': model_type
+            'model_type': model_type,
+            'history': scalers.get('history', None)  # 加載歷史數據
         }
     except Exception as e:
         print(f"Error loading model for {stock_code}: {str(e)}")
@@ -649,7 +650,9 @@ async def train_model(request: TrainRequest):
             rmse = float(np.sqrt(mean_squared_error(y_test_actual, predictions)))
             r2 = float(r2_score(y_test_actual, predictions))
             metrics = {'mae': mae, 'rmse': rmse, 'r2': r2}
-            history = None
+            
+            # 保存 history 為 None (XGBoost 沒有訓練歷史)
+            history_dict = None
             
             # Save XGBoost model using pickle
             model_path = f"{MODELS_PATH}/{request.stock_code}_xgboost.pkl"
@@ -668,9 +671,17 @@ async def train_model(request: TrainRequest):
                 epochs=request.epochs,
                 validation_data=(X_val, y_val),
                 callbacks=[early_stopping],
-                verbose=0,
+                verbose=1,  # 改為 1 以便看到訓練進度
                 shuffle=False
             )
+            
+            # 保存完整的 history 對象
+            history_dict = {
+                'loss': history.history['loss'],
+                'val_loss': history.history['val_loss'],
+                'mae': history.history.get('mae', []),
+                'val_mae': history.history.get('val_mae', [])
+            }
             
             # Evaluate model
             predictions = model.predict(X_test, verbose=0)
@@ -686,7 +697,7 @@ async def train_model(request: TrainRequest):
             model_path = f"{MODELS_PATH}/{request.stock_code}_{request.model_type}.keras"
             model.save(model_path)
         
-        # Save scalers - 確保 pickle 已經導入
+        # Save scalers and training history
         scaler_path = f"{MODELS_PATH}/{request.stock_code}_{request.model_type}_scalers.pkl"
         with open(scaler_path, 'wb') as f:
             pickle.dump({
@@ -694,14 +705,15 @@ async def train_model(request: TrainRequest):
                 'scaler_y': scaler_y,
                 'available_features': available_features,
                 'lookback': lookback,
-                'model_type': request.model_type
+                'model_type': request.model_type,
+                'history': history_dict if request.model_type != 'xgboost' else None  # 保存訓練歷史
             }, f)
         
         # Store model info in memory
         model_key = f"{request.stock_code}_{request.model_type}"
         trained_models[model_key] = {
             'model': model,
-            'history': history.history if history else None,
+            'history': history_dict if request.model_type != 'xgboost' else None,
             'scaler_X': scaler_X,
             'scaler_y': scaler_y,
             'df': df,
@@ -728,7 +740,7 @@ async def train_model(request: TrainRequest):
         import traceback
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=str(e))
-   
+  
 @app.get("/api/basic_visualization/{stock_code}")
 async def basic_visualization(stock_code: str):
     """Generate basic visualization report (EDA)"""
@@ -775,6 +787,7 @@ async def analyze_stock(request: AnalyzeRequest):
             
             trained_models[model_key] = {
                 'model': model_info['model'],
+                'history': model_info.get('history'),  # 確保 history 被加載
                 'scaler_X': model_info['scaler_X'],
                 'scaler_y': model_info['scaler_y'],
                 'df': df,
@@ -811,17 +824,15 @@ async def analyze_stock(request: AnalyzeRequest):
         
         # Predict based on model type
         if model_type == 'xgboost':
-            # Convert to 2D for XGBoost - 不要使用 verbose 參數
+            # Convert to 2D for XGBoost
             X_train_2d = X_train.reshape(X_train.shape[0], X_train.shape[1] * X_train.shape[2])
             X_val_2d = X_val.reshape(X_val.shape[0], X_val.shape[1] * X_val.shape[2])
             X_test_2d = X_test.reshape(X_test.shape[0], X_test.shape[1] * X_test.shape[2])
             
-            # XGBoost predict 不接受 verbose 參數
             train_predict = model_info['model'].predict(X_train_2d).reshape(-1, 1)
             val_predict = model_info['model'].predict(X_val_2d).reshape(-1, 1)
             test_predict = model_info['model'].predict(X_test_2d).reshape(-1, 1)
         else:
-            # LSTM/GRU 可以使用 verbose=0
             train_predict = model_info['model'].predict(X_train, verbose=0)
             val_predict = model_info['model'].predict(X_val, verbose=0)
             test_predict = model_info['model'].predict(X_test, verbose=0)
@@ -864,31 +875,43 @@ async def analyze_stock(request: AnalyzeRequest):
         fig.suptitle(f'{request.stock_code} - {model_type.upper()} Stock Prediction Complete Analysis Report', 
                      fontsize=16, fontweight='bold')
         
-        # 1. Training loss curve (only for LSTM/GRU)
+        # 1. Training loss curve
         ax1 = axes[0, 0]
-        if model_type != 'xgboost' and 'history' in model_info and model_info['history']:
+        
+        # 檢查是否有訓練歷史數據
+        if model_type != 'xgboost' and 'history' in model_info and model_info['history'] is not None:
             history = model_info['history']
+            
+            # 處理不同格式的 history
             if isinstance(history, dict):
                 loss = history.get('loss', [])
                 val_loss = history.get('val_loss', [])
             else:
+                # 如果是 History 對象
                 loss = history.history.get('loss', [])
                 val_loss = history.history.get('val_loss', [])
             
-            if loss and val_loss:
-                ax1.plot(loss, label='Training Loss', linewidth=2)
-                ax1.plot(val_loss, label='Validation Loss', linewidth=2)
+            if loss and len(loss) > 0:
+                ax1.plot(loss, label='Training Loss', linewidth=2, color='blue')
+                ax1.plot(val_loss, label='Validation Loss', linewidth=2, color='orange')
                 ax1.set_title(f'{model_type.upper()} Model Training Loss Curve', fontsize=12, fontweight='bold')
                 ax1.set_xlabel('Epoch')
-                ax1.set_ylabel('Loss')
+                ax1.set_ylabel('Loss (MSE)')
                 ax1.legend()
                 ax1.grid(True, alpha=0.3)
+                
+                # 標記最佳 epoch
+                best_epoch = np.argmin(val_loss)
+                ax1.scatter(best_epoch, val_loss[best_epoch], color='red', s=50, zorder=5, 
+                           label=f'Best Model (Epoch {best_epoch})')
+                ax1.legend()
             else:
-                ax1.text(0.5, 0.5, 'Training history not available', ha='center', va='center')
+                ax1.text(0.5, 0.5, 'Training history data not available', 
+                        ha='center', va='center', transform=ax1.transAxes, fontsize=12)
                 ax1.set_title(f'{model_type.upper()} Training Loss Curve', fontsize=12, fontweight='bold')
         else:
-            ax1.text(0.5, 0.5, f'{model_type.upper()} does not have training loss curve', 
-                    ha='center', va='center', fontsize=12)
+            ax1.text(0.5, 0.5, f'{model_type.upper()} does not have training loss curve\n(Tree-based models don\'t have iterative training)', 
+                    ha='center', va='center', transform=ax1.transAxes, fontsize=10)
             ax1.set_title(f'{model_type.upper()} Training Info', fontsize=12, fontweight='bold')
         
         # 2. Full period actual vs predicted
@@ -971,14 +994,12 @@ async def analyze_stock(request: AnalyzeRequest):
         last_data_scaled = model_info['scaler_X'].transform(last_data)
         
         if model_type == 'xgboost':
-            # XGBoost prediction for future
             last_data_flat = last_data_scaled.flatten().reshape(1, -1)
             future_predictions = []
             current_data = last_data_flat.copy()
             for _ in range(10):
                 pred = model_info['model'].predict(current_data)[0]
                 future_predictions.append(float(pred))
-                # Shift and add prediction for next step
                 current_data = np.roll(current_data, -1)
                 current_data[0, -1] = pred
             future_predictions = np.array(future_predictions).reshape(-1, 1)
@@ -1073,8 +1094,8 @@ async def analyze_stock(request: AnalyzeRequest):
         print(f"Analysis error: {str(e)}")
         import traceback
         traceback.print_exc()
-        raise HTTPException(status_code=500, detail=str(e))    
-    
+        raise HTTPException(status_code=500, detail=str(e))   
+
 @app.get("/api/comparison_report/{model_type}")
 async def get_comparison_report(model_type: str):
     """Generate comparison report for a specific model type"""
