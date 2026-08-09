@@ -72,14 +72,20 @@ STOCK_NAMES = {
     "1929.HK": "Chow Tai Fook",
     "2020.HK": "Anta Sports",
     "0688.HK": "China Overseas Land & Investment",
+    "0388.HK": "Hong Kong Exchanges and Clearing",
+    "1299.HK": "AIA Group",
+    "0669.HK": "Techtronic Industries Co Ltd",
+    "9633.HK": "JD.com",
+    "2388.HK": "BOC Hong Kong Holdings Ltd",
+    "2888.HK": "Standard Chartered PLC",
     "^HSI": "Hang Seng Index"
 }
 
 # Default sector mapping
 DEFAULT_SECTOR_MAPPING = {
     "Technology": ["0700.HK", "9988.HK", "1810.HK"],
-    "Financial": ["0005.HK", "0939.HK", "3988.HK"],
-    "Consumer": ["1929.HK", "2020.HK", "0688.HK"]
+    "Financial": ["0005.HK", "2888.HK", "2388.HK"],
+    "Consumer": ["0669.HK", "2020.HK", "0688.HK"],
 }
 
 # Pydantic models
@@ -189,7 +195,7 @@ def load_trained_model(stock_code: str, model_type: str):
             
             model = tf.keras.models.load_model(model_path)
         
-        # Load scalers and history
+        # Load scalers and training info
         with open(scaler_path, 'rb') as f:
             scalers = pickle.load(f)
         
@@ -200,7 +206,8 @@ def load_trained_model(stock_code: str, model_type: str):
             'available_features': scalers['available_features'],
             'lookback': scalers['lookback'],
             'model_type': model_type,
-            'history': scalers.get('history', None)  # 加載歷史數據
+            'history': scalers.get('history', None),
+            'training_info': scalers.get('training_info', None)  # 加載訓練信息
         }
     except Exception as e:
         print(f"Error loading model for {stock_code}: {str(e)}")
@@ -218,9 +225,9 @@ def add_technical_indicators(df, hsi_data=None):
     df['Price_Position'] = (df['Close'] - df['Low']) / (df['High'] - df['Low'])
     
     # Moving averages
-    df['MA5'] = df['Close'].rolling(window=5).mean()
-    df['MA10'] = df['Close'].rolling(window=10).mean()
-    df['MA20'] = df['Close'].rolling(window=20).mean()
+    df['MA5'] = df['Close'].rolling(window=5).mean().shift(1)
+    df['MA10'] = df['Close'].rolling(window=10).mean().shift(1)
+    df['MA20'] = df['Close'].rolling(window=20).mean().shift(1)
     
     # Volume indicators
     df['Volume_Change'] = df['Volume'].pct_change()
@@ -569,6 +576,11 @@ async def train_model(request: TrainRequest):
         
         df = pd.read_csv(file_path, index_col=0, parse_dates=True)
         
+        # 獲取數據日期範圍
+        data_date_from = df.index[0].strftime("%Y-%m-%d")
+        data_date_to = df.index[-1].strftime("%Y-%m-%d")
+        data_records = len(df)
+        
         # Load HSI data if available
         if hsi_data is None:
             load_hsi_data()
@@ -651,7 +663,6 @@ async def train_model(request: TrainRequest):
             r2 = float(r2_score(y_test_actual, predictions))
             metrics = {'mae': mae, 'rmse': rmse, 'r2': r2}
             
-            # 保存 history 為 None (XGBoost 沒有訓練歷史)
             history_dict = None
             
             # Save XGBoost model using pickle
@@ -671,11 +682,10 @@ async def train_model(request: TrainRequest):
                 epochs=request.epochs,
                 validation_data=(X_val, y_val),
                 callbacks=[early_stopping],
-                verbose=1,  # 改為 1 以便看到訓練進度
+                verbose=1,
                 shuffle=False
             )
             
-            # 保存完整的 history 對象
             history_dict = {
                 'loss': history.history['loss'],
                 'val_loss': history.history['val_loss'],
@@ -697,6 +707,19 @@ async def train_model(request: TrainRequest):
             model_path = f"{MODELS_PATH}/{request.stock_code}_{request.model_type}.keras"
             model.save(model_path)
         
+        # 保存訓練信息，包括數據日期範圍
+        training_info = {
+            'model_type': request.model_type,
+            'stock_code': request.stock_code,
+            'trained_at': datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            'data_date_from': data_date_from,
+            'data_date_to': data_date_to,
+            'data_records': data_records,
+            'lookback': lookback,
+            'epochs': request.epochs if request.model_type != 'xgboost' else None,
+            'metrics': metrics
+        }
+        
         # Save scalers and training history
         scaler_path = f"{MODELS_PATH}/{request.stock_code}_{request.model_type}_scalers.pkl"
         with open(scaler_path, 'wb') as f:
@@ -706,7 +729,8 @@ async def train_model(request: TrainRequest):
                 'available_features': available_features,
                 'lookback': lookback,
                 'model_type': request.model_type,
-                'history': history_dict if request.model_type != 'xgboost' else None  # 保存訓練歷史
+                'history': history_dict if request.model_type != 'xgboost' else None,
+                'training_info': training_info  # 添加訓練信息
             }, f)
         
         # Store model info in memory
@@ -721,7 +745,8 @@ async def train_model(request: TrainRequest):
             'lookback': lookback,
             'model_type': request.model_type,
             'stock_code': request.stock_code,
-            'metrics': metrics
+            'metrics': metrics,
+            'training_info': training_info  # 添加訓練信息
         }
         
         return {
@@ -729,6 +754,7 @@ async def train_model(request: TrainRequest):
             "stock_code": request.stock_code,
             "model_type": request.model_type,
             "metrics": metrics,
+            "training_info": training_info,
             "training_samples": len(X_train),
             "test_samples": len(X_test)
         }
@@ -740,7 +766,7 @@ async def train_model(request: TrainRequest):
         import traceback
         traceback.print_exc()
         raise HTTPException(status_code=500, detail=str(e))
-  
+ 
 @app.get("/api/basic_visualization/{stock_code}")
 async def basic_visualization(stock_code: str):
     """Generate basic visualization report (EDA)"""
@@ -1416,22 +1442,59 @@ async def get_comparison_report(model_type: str):
 
 @app.get("/api/model_status/{stock_code}")
 async def get_model_status(stock_code: str):
-    """Get training status for all model types"""
+    """Get training status for all model types with data info"""
     status = {}
     
     for model_type in ['lstm', 'gru', 'xgboost']:
         if model_type == 'xgboost':
             model_path = f"{MODELS_PATH}/{stock_code}_xgboost.pkl"
+            scaler_path = f"{MODELS_PATH}/{stock_code}_xgboost_scalers.pkl"
         else:
             model_path = f"{MODELS_PATH}/{stock_code}_{model_type}.keras"
+            scaler_path = f"{MODELS_PATH}/{stock_code}_{model_type}_scalers.pkl"
         
-        if os.path.exists(model_path):
-            status[model_type] = "trained"
+        if os.path.exists(model_path) and os.path.exists(scaler_path):
+            # 加載訓練信息
+            try:
+                with open(scaler_path, 'rb') as f:
+                    scalers = pickle.load(f)
+                    training_info = scalers.get('training_info', {})
+                
+                # 獲取當前數據的信息
+                current_data_path = f"{DATA_PATH}/{stock_code}.csv"
+                if os.path.exists(current_data_path):
+                    df = pd.read_csv(current_data_path, index_col=0, parse_dates=True)
+                    current_data_to = df.index[-1].strftime("%Y-%m-%d")
+                    trained_data_to = training_info.get('data_date_to', 'Unknown')
+                    
+                    # 檢查數據是否匹配
+                    is_data_match = (current_data_to == trained_data_to)
+                else:
+                    is_data_match = False
+                
+                status[model_type] = {
+                    "status": "trained",
+                    "trained_at": training_info.get('trained_at', 'Unknown'),
+                    "data_date_from": training_info.get('data_date_from', 'Unknown'),
+                    "data_date_to": training_info.get('data_date_to', 'Unknown'),
+                    "data_records": training_info.get('data_records', 0),
+                    "metrics": training_info.get('metrics', {}),
+                    "is_up_to_date": is_data_match
+                }
+            except:
+                status[model_type] = {
+                    "status": "trained",
+                    "is_up_to_date": False,
+                    "note": "Training info not available"
+                }
         else:
-            status[model_type] = "not_trained"
+            status[model_type] = {
+                "status": "not_trained",
+                "is_up_to_date": False
+            }
     
     return {"status": status}
-
+   
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=8000)

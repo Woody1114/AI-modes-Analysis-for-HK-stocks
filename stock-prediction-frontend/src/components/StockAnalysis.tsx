@@ -12,7 +12,7 @@ const StockAnalysis: React.FC = () => {
   const [loadingModel, setLoadingModel] = useState<boolean>(false);
   const [loadingBasic, setLoadingBasic] = useState<boolean>(false);
   const [error, setError] = useState<string>('');
-  const [modelStatus, setModelStatus] = useState<any>(null);
+  const [modelStatusMap, setModelStatusMap] = useState<{[key: string]: any}>({});
   
   useEffect(() => {
     fetchAvailableStocks();
@@ -20,7 +20,7 @@ const StockAnalysis: React.FC = () => {
   
   useEffect(() => {
     if (selectedStock) {
-      checkModelStatus();
+      fetchModelStatus();
     }
   }, [selectedStock]);
   
@@ -36,16 +36,58 @@ const StockAnalysis: React.FC = () => {
     }
   };
   
-  const checkModelStatus = async () => {
+  const fetchModelStatus = async () => {
     try {
       const response = await axios.get(`${API_BASE_URL}/api/model_status/${selectedStock}`);
-      setModelStatus(response.data.status);
+      // API 返回的是 { status: { lstm: {...}, gru: {...}, xgboost: {...} } }
+      setModelStatusMap(response.data.status);
     } catch (error) {
-      console.error('Failed to check model status:', error);
+      console.error('Failed to fetch model status:', error);
+      setModelStatusMap({});
+    }
+  };
+  
+  // 檢查特定模型是否已訓練且數據是最新的
+  const isModelReady = (modelType: string): boolean => {
+    const modelStatus = modelStatusMap[modelType];
+    if (!modelStatus) return false;
+    
+    // 檢查狀態是否為 'trained' 並且數據是最新的
+    return modelStatus.status === 'trained' && modelStatus.is_up_to_date === true;
+  };
+  
+  // 獲取模型狀態的詳細信息
+  const getModelStatusInfo = (modelType: string) => {
+    const modelStatus = modelStatusMap[modelType];
+    if (!modelStatus) return { isTrained: false, isUpToDate: false, message: 'Not trained' };
+    
+    if (modelStatus.status !== 'trained') {
+      return { isTrained: false, isUpToDate: false, message: 'Not trained' };
+    }
+    
+    if (modelStatus.is_up_to_date) {
+      return { 
+        isTrained: true, 
+        isUpToDate: true, 
+        message: `Trained (R²: ${modelStatus.metrics?.r2?.toFixed(4) || 'N/A'})` 
+      };
+    } else {
+      return { 
+        isTrained: true, 
+        isUpToDate: false, 
+        message: `Outdated - Trained on ${modelStatus.data_date_to}` 
+      };
     }
   };
   
   const handleModelAnalysis = async () => {
+    // 再次檢查模型是否準備好
+    if (!isModelReady(selectedModelType)) {
+      const info = getModelStatusInfo(selectedModelType);
+      setError(`${selectedModelType.toUpperCase()} model is not ready. ${info.message}. Please retrain the model with latest data.`);
+      return;
+    }
+    
     setLoadingModel(true);
     setError('');
     setModelImage('');
@@ -71,7 +113,6 @@ const StockAnalysis: React.FC = () => {
     }
   };
   
-  
   const handleBasicVisualization = async () => {
     setLoadingBasic(true);
     setError('');
@@ -91,7 +132,59 @@ const StockAnalysis: React.FC = () => {
     }
   };
   
-return (
+  // 渲染模型狀態指示器
+  const renderModelStatusIndicator = (modelType: string) => {
+    const modelStatus = modelStatusMap[modelType];
+    
+    if (!modelStatus || modelStatus.status !== 'trained') {
+      return (
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <span style={{
+            display: 'inline-block',
+            width: '10px',
+            height: '10px',
+            borderRadius: '50%',
+            backgroundColor: '#dc3545'
+          }}></span>
+          <span style={{ fontSize: '0.85rem', color: '#dc3545' }}>Not Trained</span>
+        </div>
+      );
+    }
+    
+    if (modelStatus.is_up_to_date) {
+      return (
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <span style={{
+            display: 'inline-block',
+            width: '10px',
+            height: '10px',
+            borderRadius: '50%',
+            backgroundColor: '#28a745'
+          }}></span>
+          <span style={{ fontSize: '0.85rem', color: '#28a745' }}>
+            ✓ Up to Date (R²: {modelStatus.metrics?.r2?.toFixed(4) || 'N/A'})
+          </span>
+        </div>
+      );
+    } else {
+      return (
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+          <span style={{
+            display: 'inline-block',
+            width: '10px',
+            height: '10px',
+            borderRadius: '50%',
+            backgroundColor: '#ffc107'
+          }}></span>
+          <span style={{ fontSize: '0.85rem', color: '#856404' }}>
+            ⚠ Outdated (Trained: {modelStatus.data_date_to})
+          </span>
+        </div>
+      );
+    }
+  };
+  
+  return (
     <div>
       <h2>Stock Analysis</h2>
       
@@ -124,19 +217,39 @@ return (
           </select>
         </div>
         
-        {modelStatus && (
-          <div className={`status-message ${modelStatus[selectedModelType] === 'trained' ? 'status-success' : 'status-info'}`}>
-            {modelStatus[selectedModelType] === 'trained' ? 
-              `✅ ${selectedModelType.toUpperCase()} model is trained` : 
-              `⚠️ ${selectedModelType.toUpperCase()} model not trained yet. Please train the model in Data Management page.`}
+        {/* 顯示所選模型的狀態 */}
+        <div style={{ 
+          marginTop: '1rem', 
+          marginBottom: '1rem', 
+          padding: '1rem', 
+          backgroundColor: '#f8f9fa', 
+          borderRadius: '5px',
+          borderLeft: `4px solid ${
+            !modelStatusMap[selectedModelType] || modelStatusMap[selectedModelType]?.status !== 'trained' ? '#dc3545' :
+            modelStatusMap[selectedModelType]?.is_up_to_date ? '#28a745' : '#ffc107'
+          }`
+        }}>
+          <div style={{ fontWeight: 'bold', marginBottom: '8px' }}>
+            {selectedModelType.toUpperCase()} Model Status:
           </div>
-        )}
+          {renderModelStatusIndicator(selectedModelType)}
+          {modelStatusMap[selectedModelType]?.status === 'trained' && !modelStatusMap[selectedModelType]?.is_up_to_date && (
+            <div style={{ fontSize: '0.8rem', color: '#856404', marginTop: '8px' }}>
+              💡 Tip: Please retrain the model in "Data Management" page with the latest data for accurate predictions.
+            </div>
+          )}
+          {(!modelStatusMap[selectedModelType] || modelStatusMap[selectedModelType]?.status !== 'trained') && (
+            <div style={{ fontSize: '0.8rem', color: '#dc3545', marginTop: '8px' }}>
+              💡 Tip: Please train the model in "Data Management" page first.
+            </div>
+          )}
+        </div>
         
         <div className="button-group">
           <button 
             className="btn btn-info" 
             onClick={handleModelAnalysis}
-            disabled={loadingModel || modelStatus?.[selectedModelType] !== 'trained'}
+            disabled={loadingModel || !isModelReady(selectedModelType)}
           >
             {loadingModel ? 'Generating...' : `📊 Generate ${selectedModelType.toUpperCase()} Analysis`}
           </button>
@@ -151,7 +264,7 @@ return (
         </div>
         
         {error && (
-          <div className="status-message status-error">
+          <div className="status-message status-error" style={{ marginTop: '1rem' }}>
             {error}
           </div>
         )}

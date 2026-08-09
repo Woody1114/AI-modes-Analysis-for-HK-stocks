@@ -1,0 +1,559 @@
+/* src/components/Findings.css */
+
+.findings-container {
+  max-width: 1400px;
+  margin: 0 auto;
+  padding: 20px;
+}
+
+.findings-header {
+  margin-bottom: 30px;
+}
+
+.findings-header h2 {
+  font-size: 2rem;
+  color: #333;
+  margin-bottom: 8px;
+}
+
+.findings-header .subtitle {
+  color: #666;
+  font-size: 1.1rem;
+}
+
+/* Tabs */
+.findings-tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 24px;
+  border-bottom: 2px solid #eee;
+  padding-bottom: 8px;
+}
+
+.tab-btn {
+  padding: 10px 24px;
+  border: none;
+  background: none;
+  cursor: pointer;
+  font-size: 1rem;
+  font-weight: 500;
+  color: #666;
+  border-radius: 8px 8px 0 0;
+  transition: all 0.3s ease;
+}
+
+.tab-btn:hover {
+  background: #f0f0f0;
+  color: #333;
+}
+
+.tab-btn.active {
+  background: #667eea;
+  color: white;
+}
+
+/* Key Takeaways */
+.key-takeaways {
+  margin-bottom: 30px;
+}
+
+.key-takeaways h3 {
+  font-size: 1.3rem;
+  margin-bottom: 16px;
+  color: #333;
+}
+
+.takeaway-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px;
+}
+
+.takeaway-card {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 20px;
+  background: white;
+  border-radius: 10px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+  transition: transform 0.2s;
+}
+
+.takeaway-card:hover {
+  transform: translateY(-2px);
+}
+
+.takeaway-icon {
+  font-size: 2rem;
+}
+
+.takeaway-content h4 {
+  font-size: 0.85rem;
+  color: #888;
+  margin-bottom: 2px;
+}
+
+.takeaway-content p {
+  font-size: 0.95rem;
+  color: #333;
+  font-weight: 500;
+}
+
+.takeaway-content .highlight {
+  font-size: 0.85rem;
+  color: #667eea;
+  font-weight: 600;
+}
+
+/* Comparison Table */
+.model-comparison {
+  margin-bottom: 30px;
+}
+
+.model-comparison h3 {
+  font-size: 1.3rem;
+  margin-bottom: 16px;
+  color: #333;
+}
+
+.comparison-table-wrapper {
+  overflow-x: auto;
+}
+
+.comparison-table {
+  width: 100%;
+  border-collapse: collapse;
+  background: white;
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+}
+
+.comparison-table th,
+.comparison-table td {
+  padding: 12px 16px;
+  text-align: left;
+  border-bottom: 1px solid #f0f0f0;
+}
+
+.comparison-table th {
+  background: #f8f9fa;
+  font-weight: 600;
+  color: #555;
+}
+
+.comparison-table tr:hover td {
+  background: #fafafa;
+}
+
+.comparison-table .positive {
+  color: #28a745;
+  font-weight: 600;
+}
+
+.comparison-table .negative {
+  color: #dc3545;
+  font-weight: 600;
+}
+
+/* Configuration Performance */
+.config-performance {
+  margin-bottom: 30px;
+}
+
+.config-performance h3 {
+  font-size: 1.3rem;
+  margin-bottom: 16px;
+  color: #333;
+}
+
+.config-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 20px;
+}
+
+.config-group {
+  background: white;
+  border-radius: 10px;
+  padding: 20px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+}
+
+.config-group h4 {
+  font-size: 1rem;
+  margin-bottom: 12px;
+  color: #667eea;
+}
+
+.config-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.config-table th,
+.config-table td {
+  padding: 8px 12px;
+  text-align: left;
+  border-bottom: 1px solid #f0f0f0;
+}
+
+.config-table th {
+  background: #f8f9fa;
+  font-weight: 500;
+  color: #555;
+}
+
+/* Stock Performance Table */
+.findings-stocks h3 {
+  font-size: 1.3rem;
+  margin-bottom: 16px;
+  color: #333;
+}
+
+.stock-table-wrapper {
+  overflow-x: auto;
+}
+
+.stock-performance-table {
+  width: 100%;
+  border-collapse: collapse;
+  background: white;
+  border-radius: 10px;
+  overflow: hidden;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+}
+
+.stock-performance-table th,
+.stock-performance-table td {
+  padding: 10px 14px;
+  text-align: left;
+  border-bottom: 1px solid #f0f0f0;
+}
+
+.stock-performance-table th {
+  background: #f8f9fa;
+  font-weight: 600;
+  color: #555;
+  font-size: 0.85rem;
+}
+
+.stock-performance-table tr:hover td {
+  background: #fafafa;
+}
+
+.stock-performance-table .top-performer {
+  background: #f0f7ff;
+}
+
+.stock-performance-table .top-performer:hover td {
+  background: #e8f0fe;
+}
+
+.stock-performance-table .positive {
+  color: #28a745;
+  font-weight: 600;
+}
+
+.stock-performance-table .negative {
+  color: #dc3545;
+  font-weight: 600;
+}
+
+.sector-badge {
+  display: inline-block;
+  padding: 2px 10px;
+  border-radius: 12px;
+  font-size: 0.75rem;
+  font-weight: 500;
+}
+
+.stock-performance-table code {
+  background: #f0f0f0;
+  padding: 2px 8px;
+  border-radius: 4px;
+  font-size: 0.8rem;
+}
+
+/* Sector Cards */
+.findings-sectors h3 {
+  font-size: 1.3rem;
+  margin-bottom: 16px;
+  color: #333;
+}
+
+.sector-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 20px;
+}
+
+.sector-card {
+  background: white;
+  border-radius: 12px;
+  padding: 0;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+  border-left: 4px solid;
+  overflow: hidden;
+}
+
+.sector-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 14px 20px;
+}
+
+.sector-icon {
+  font-size: 1.5rem;
+}
+
+.sector-header h4 {
+  font-size: 1.1rem;
+  color: #333;
+}
+
+.sector-stats {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+  padding: 12px 20px;
+  background: #fafafa;
+}
+
+.stat-item {
+  display: flex;
+  flex-direction: column;
+}
+
+.stat-label {
+  font-size: 0.7rem;
+  color: #888;
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+}
+
+.stat-value {
+  font-size: 1rem;
+  font-weight: 600;
+  color: #333;
+}
+
+.stat-value.positive {
+  color: #28a745;
+}
+
+.stat-value.negative {
+  color: #dc3545;
+}
+
+.sector-stocks {
+  padding: 12px 20px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.sector-stock-tag {
+  background: #f0f0f0;
+  padding: 2px 10px;
+  border-radius: 12px;
+  font-size: 0.75rem;
+  color: #555;
+  font-weight: 500;
+}
+
+/* Charts Section */
+.findings-charts {
+  margin-top: 40px;
+}
+
+.findings-charts h3 {
+  font-size: 1.3rem;
+  margin-bottom: 16px;
+  color: #333;
+}
+
+.charts-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 24px;
+}
+
+.chart-card {
+  background: white;
+  border-radius: 10px;
+  padding: 20px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+}
+
+.chart-card h4 {
+  font-size: 0.95rem;
+  color: #555;
+  margin-bottom: 12px;
+  text-align: center;
+}
+
+.chart-image {
+  width: 100%;
+  height: auto;
+  border-radius: 6px;
+}
+
+.chart-loading {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 300px;
+  color: #999;
+  font-size: 0.9rem;
+  background: #fafafa;
+  border-radius: 6px;
+}
+
+.chart-placeholder {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 300px;
+  color: #999;
+  font-size: 0.9rem;
+  background: #fafafa;
+  border-radius: 6px;
+  padding: 20px;
+  text-align: center;
+}
+
+/* Footer */
+.findings-footer {
+  margin-top: 40px;
+  padding: 20px;
+  background: #f8f9fa;
+  border-radius: 10px;
+}
+
+.findings-footer .note {
+  font-size: 0.85rem;
+  color: #888;
+  margin: 4px 0;
+}
+
+/* Responsive */
+@media (max-width: 768px) {
+  .takeaway-grid {
+    grid-template-columns: 1fr 1fr;
+  }
+  
+  .config-grid {
+    grid-template-columns: 1fr;
+  }
+  
+  .charts-grid {
+    grid-template-columns: 1fr;
+  }
+  
+  .sector-summary-grid {
+    grid-template-columns: 1fr;
+  }
+  
+  .findings-tabs {
+    flex-wrap: wrap;
+  }
+  
+  .tab-btn {
+    flex: 1;
+    text-align: center;
+    padding: 8px 12px;
+    font-size: 0.85rem;
+  }
+  
+  .stock-performance-table {
+    font-size: 0.8rem;
+  }
+  
+  .stock-performance-table th,
+  .stock-performance-table td {
+    padding: 6px 8px;
+  }
+}
+
+@media (max-width: 480px) {
+  .takeaway-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* src/components/Findings.css - 添加以下样式 */
+
+/* Chart clickable styling */
+.chart-card {
+  cursor: pointer;
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+  position: relative;
+}
+
+.chart-card:hover {
+  transform: translateY(-4px);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+}
+
+.chart-image.clickable {
+  cursor: pointer;
+  transition: opacity 0.15s ease;
+}
+
+.chart-image.clickable:hover {
+  opacity: 0.9;
+}
+
+.chart-hint {
+  text-align: center;
+  font-size: 0.7rem;
+  color: #aaa;
+  margin-top: 8px;
+  opacity: 0;
+  transition: opacity 0.3s ease;
+}
+
+.chart-card:hover .chart-hint {
+  opacity: 1;
+}
+
+.chart-placeholder {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  min-height: 200px;
+  color: #999;
+  font-size: 0.9rem;
+  background: #fafafa;
+  border-radius: 6px;
+  padding: 20px;
+  text-align: center;
+  gap: 8px;
+}
+
+.placeholder-sub {
+  font-size: 0.75rem;
+  color: #bbb;
+}
+
+.charts-subtitle {
+  color: #888;
+  font-size: 0.9rem;
+  margin-bottom: 16px;
+}
+
+/* 确保图表卡片在移动设备上也能点击 */
+@media (max-width: 768px) {
+  .chart-hint {
+    opacity: 0.6;
+  }
+  
+  .chart-card:hover {
+    transform: none;
+  }
+}

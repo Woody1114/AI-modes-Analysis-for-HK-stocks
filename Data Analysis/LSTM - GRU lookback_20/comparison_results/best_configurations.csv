@@ -1,0 +1,10 @@
+Stock,Stock_Name,Sector,Experiment,R2_used,MAE
+0688.HK,COLI,Consumer,GRU_40,0.647,0.59
+0669.HK,Techtronic,Consumer,GRU_50,0.1123,3.68
+2020.HK,Anta Sports,Consumer,LSTM_40,0.1016,1.65
+0005.HK,HSBC,Financial,GRU_50,0.6627,2.22
+2888.HK,STANCHART,Financial,GRU_50,0.6551,4.43
+2388.HK,BOCHK,Financial,GRU_30,0.49,0.86
+0700.HK,Tencent,Technology,GRU_30,0.6341,8.88
+1810.HK,Xiaomi,Technology,LSTM_30,0.4153,1.28
+9988.HK,Alibaba,Technology,LSTM_50,0.1534,7.12
