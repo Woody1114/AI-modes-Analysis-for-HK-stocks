@@ -25,7 +25,7 @@ const Home: React.FC = () => {
         </div>
         
         <div className="feature-card">
-          <h3>🤖 LSTM AI Model</h3>
+          <h3>🤖 AI Model</h3>
           <p>Deep learning model with technical indicators and HSI correlation analysis</p>
         </div>
       </div>
